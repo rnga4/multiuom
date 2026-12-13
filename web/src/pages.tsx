@@ -120,6 +120,26 @@ export function Riwayat({ me }: { me: Me }) {
             {detail.dueDate && detail.status === "completed" && (
               <p className="muted">Jatuh tempo {detail.dueDate}</p>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                const lines = [
+                  `STRUK ${detail.invoiceNo}`,
+                  `Waktu: ${tanggal(detail.soldAt)}${detail.status === "void" ? " [VOID]" : ""}`,
+                  "---",
+                  ...detail.items.map((l) => `${l.name} x ${l.qty} ${l.unit} = ${rupiah(l.lineTotal)}`),
+                  "---",
+                  `Subtotal: ${rupiah(detail.subtotal)}`,
+                  ...(Number(detail.discount) > 0 ? [`Diskon: -${rupiah(detail.discount)}`] : []),
+                  `Total: ${rupiah(detail.total)}`,
+                  ...detail.payments.map((p) => `Bayar (${p.method}): ${rupiah(p.amount)}`),
+                  ...(detail.dueDate && detail.status === "completed" ? [`Jatuh tempo: ${detail.dueDate}`] : []),
+                ];
+                navigator.clipboard?.writeText(lines.join("\n")).then(() => alert("Teks struk disalin ke clipboard.")).catch(() => {});
+              }}
+            >
+              Salin Struk
+            </button>
             <button onClick={() => window.print()}>Cetak</button>
             {canVoid && detail.status === "completed" && (
               <button className="danger" disabled={busy} onClick={voidSale}>
@@ -219,6 +239,9 @@ function PayRow({ r, onPay }: { r: Receivable; onPay: (r: Receivable, amount: st
         <option value="qris">QRIS</option>
         <option value="other">Lain</option>
       </select>
+      <button type="button" disabled={busy} onClick={() => setAmount(r.outstanding)}>
+        Lunasi
+      </button>
       <button disabled={busy || !Number(amount)}>{busy ? "…" : "Bayar"}</button>
     </form>
   );
@@ -228,6 +251,7 @@ function PayRow({ r, onPay }: { r: Receivable; onPay: (r: Receivable, amount: st
 export function Stok({ me }: { me: Me }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [stock, setStock] = useState<StockRow[]>([]);
+  const [filterQ, setFilterQ] = useState("");
   const [productId, setProductId] = useState("");
   const [unitId, setUnitId] = useState("");
   const [qty, setQty] = useState("");
@@ -279,6 +303,11 @@ export function Stok({ me }: { me: Me }) {
         <h3>Stok</h3>
         {error && <div className="error">{error}</div>}
         {info && <p className="muted">{info}</p>}
+        <input
+          placeholder="Filter SKU atau nama produk..."
+          value={filterQ}
+          onChange={(e) => setFilterQ(e.target.value)}
+        />
         <table className="list">
           <thead>
             <tr>
@@ -288,15 +317,32 @@ export function Stok({ me }: { me: Me }) {
             </tr>
           </thead>
           <tbody>
-            {stock.map((s) => (
-              <tr key={s.sku}>
-                <td>{s.sku}</td>
-                <td>{s.name}</td>
-                <td className="num">
-                  {Number(s.qtyBase).toLocaleString("id-ID", { maximumFractionDigits: 4 })} {s.unit}
-                </td>
-              </tr>
-            ))}
+            {stock
+              .filter((row) => {
+                const needle = filterQ.trim().toLowerCase();
+                if (!needle) return true;
+                return row.sku.toLowerCase().includes(needle) || row.name.toLowerCase().includes(needle);
+              })
+              .map((row) => (
+                <tr
+                  key={row.sku}
+                  className={product?.sku === row.sku ? "on" : ""}
+                  style={{ cursor: "pointer" }}
+                  onClick={() => {
+                    const matched = products.find((p) => p.sku === row.sku);
+                    if (matched) {
+                      setProductId(matched.id);
+                      setUnitId(matched.units.find((u) => u.unit === matched.baseUnit)?.id ?? matched.units[0]?.id ?? "");
+                    }
+                  }}
+                >
+                  <td>{row.sku}</td>
+                  <td>{row.name}</td>
+                  <td className="num">
+                    {Number(row.qtyBase).toLocaleString("id-ID", { maximumFractionDigits: 4 })} {row.unit}
+                  </td>
+                </tr>
+              ))}
           </tbody>
         </table>
       </section>
