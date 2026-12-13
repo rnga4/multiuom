@@ -382,6 +382,10 @@ export function MasterProduk() {
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editSku, setEditSku] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editMinStock, setEditMinStock] = useState(0);
 
   useEffect(() => {
     Promise.all([
@@ -534,8 +538,59 @@ export function MasterProduk() {
     }
   }
 
+  async function refreshProducts() {
+    const list = await api<Product[]>("/products?limit=100");
+    setProducts(list);
+  }
+
+  async function saveEditProduct(e: FormEvent, p: Product) {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await api(`/products/${p.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          sku: editSku.trim(),
+          name: editName.trim(),
+          minStock: editMinStock,
+        }),
+      });
+      setEditingId(null);
+      setInfo("Produk diperbarui.");
+      await refreshProducts();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleProductActive(p: Product) {
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const nextActive = !(p.isActive ?? true);
+      await api(`/products/${p.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      setInfo(nextActive ? "Produk diaktifkan." : "Produk dinonaktifkan.");
+      await refreshProducts();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="page">
+      {error && <div className="error">{error}</div>}
+      {info && <p className="muted">{info}</p>}
+
       <section className="left">
         <h3>Daftar Produk</h3>
         <table className="list">
@@ -545,17 +600,71 @@ export function MasterProduk() {
               <th>Nama</th>
               <th>Dasar</th>
               <th className="num">Satuan</th>
+              <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
-            {products.map((p) => (
-              <tr key={p.id}>
-                <td>{p.sku}</td>
-                <td>{p.name}</td>
-                <td>{p.baseUnit}</td>
-                <td className="num">{p.units.length}</td>
-              </tr>
-            ))}
+            {products.map((p) =>
+              editingId === p.id ? (
+                <tr key={p.id}>
+                  <td colSpan={5}>
+                    <form className="form" onSubmit={(e) => saveEditProduct(e, p)}>
+                      <label>
+                        SKU
+                        <input value={editSku} onChange={(e) => setEditSku(e.target.value)} required />
+                      </label>
+                      <label>
+                        Nama Produk
+                        <input value={editName} onChange={(e) => setEditName(e.target.value)} required />
+                      </label>
+                      <label>
+                        Min Stok (dasar)
+                        <input
+                          type="number"
+                          min="0"
+                          value={String(editMinStock)}
+                          onChange={(e) => setEditMinStock(Number(e.target.value) || 0)}
+                        />
+                      </label>
+                      <div>
+                        <button type="submit" className="on" disabled={busy || !editSku.trim() || !editName.trim()}>
+                          Simpan
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => setEditingId(null)}>
+                          Batal
+                        </button>
+                      </div>
+                    </form>
+                  </td>
+                </tr>
+              ) : (
+                <tr key={p.id}>
+                  <td>{p.sku}</td>
+                  <td>{p.name}</td>
+                  <td>{p.baseUnit}</td>
+                  <td className="num">{p.units.length}</td>
+                  <td>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setError("");
+                        setInfo("");
+                        setEditingId(p.id);
+                        setEditSku(p.sku);
+                        setEditName(p.name);
+                        setEditMinStock(Number(p.minStock ?? 0) || 0);
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => toggleProductActive(p)}>
+                      {(p.isActive ?? true) ? "Nonaktifkan" : "Aktifkan"}
+                    </button>
+                  </td>
+                </tr>
+              )
+            )}
           </tbody>
         </table>
         {!products.length && <p className="muted">Belum ada produk.</p>}

@@ -17,6 +17,8 @@ export interface Product {
   sku: string;
   name: string;
   baseUnit: string;
+  minStock?: number | string;
+  isActive?: boolean;
   costPrice?: string;
   units: ProductUnit[];
 }
