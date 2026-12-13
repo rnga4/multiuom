@@ -17,7 +17,8 @@ import { purchaseRoutes } from "./purchases.js";
 const secret = process.env.JWT_SECRET;
 if (!secret || secret.length < 32) throw new Error("JWT_SECRET minimal 32 karakter");
 
-const app = Fastify({ logger: true });
+const trustProxy = process.env.TRUST_PROXY === "true" || process.env.TRUST_PROXY === "1";
+const app = Fastify({ logger: true, trustProxy });
 // pesan 4xx (validasi/bisnis) diteruskan; detail 500 (SQL, koneksi) hanya ke log
 app.setErrorHandler((err, req, reply) => {
   const statusCode =

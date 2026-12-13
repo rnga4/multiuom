@@ -87,6 +87,8 @@ export async function purchaseRoutes(app: FastifyInstance) {
     const { tid: tenant_id, sub: userId } = req.user;
 
     const result = await withTenant(tenant_id, async (trx) => {
+      // kiriman ulang dengan id sama antre di sini agar tidak balapan saat insert
+      await sql`select pg_advisory_xact_lock(hashtextextended(${b.id}, 0))`.execute(trx);
       const existing = await trx.selectFrom("purchases").select(["id", "po_no", "total"]).where("id", "=", b.id).executeTakeFirst();
       if (existing) {
         const { rows } = await sql<{ paid: string }>`
