@@ -1,0 +1,170 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { requireAuth } from "./auth.js";
+import { withTenant } from "./db.js";
+
+const listQuery = z.object({
+  q: z.string().trim().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+const code = z.string().trim().min(1).max(20);
+const money = z.number().min(0).max(1e12);
+
+const createBody = z
+  .object({
+    sku: z.string().trim().min(1).max(50),
+    name: z.string().trim().min(1).max(200),
+    baseUnit: code,
+    minStock: z.number().min(0).default(0),
+    costPrice: money.default(0),
+    units: z
+      .array(
+        z.object({
+          unit: code,
+          conversion: z.number().positive().max(1e9),
+          barcode: z.string().trim().min(1).max(64).optional(),
+          isDefaultSale: z.boolean().default(false),
+          isDefaultPurchase: z.boolean().default(false),
+          prices: z.array(z.object({ tier: code, minQty: z.number().positive().default(1), price: money })).default([]),
+        }),
+      )
+      .min(1)
+      .max(20),
+  })
+  .refine((b) => b.units.some((u) => u.unit === b.baseUnit && u.conversion === 1), "satuan dasar wajib ada, conversion 1")
+  .refine((b) => new Set(b.units.map((u) => u.unit)).size === b.units.length, "satuan dobel")
+  .refine((b) => b.units.filter((u) => u.isDefaultSale).length <= 1, "default jual maksimal satu")
+  .refine((b) => b.units.filter((u) => u.isDefaultPurchase).length <= 1, "default beli maksimal satu");
+
+function fail400(message: string): never {
+  throw Object.assign(new Error(message), { statusCode: 400 });
+}
+
+export async function productRoutes(app: FastifyInstance) {
+  app.addHook("preHandler", requireAuth);
+
+  app.get("/products", async (req, reply) => {
+    const query = listQuery.safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
+    const { q, limit } = query.data;
+    const canSeeCost = req.user.role === "owner" || req.user.role === "admin";
+
+    return withTenant(req.user.tid, async (trx) => {
+      let select = trx
+        .selectFrom("products")
+        .innerJoin("units", "units.id", "products.base_unit_id")
+        .select(["products.id", "products.sku", "products.name", "products.cost_price", "units.code as baseUnit"])
+        .where("products.is_active", "=", true)
+        .orderBy("products.name")
+        .limit(limit);
+
+      if (q) {
+        const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+        select = select.where((eb) => eb.or([eb("products.name", "ilike", like), eb("products.sku", "ilike", like)]));
+      }
+
+      const products = await select.execute();
+      if (products.length === 0) return [];
+
+      const units = await trx
+        .selectFrom("product_units")
+        .innerJoin("units", "units.id", "product_units.unit_id")
+        .select([
+          "product_units.id",
+          "product_units.product_id",
+          "units.code as unit",
+          "product_units.conversion",
+          "product_units.barcode",
+          "product_units.is_default_sale as isDefaultSale",
+        ])
+        .where("product_units.product_id", "in", products.map((p) => p.id))
+        .orderBy("product_units.conversion")
+        .execute();
+
+      const prices = units.length
+        ? await trx
+            .selectFrom("product_prices")
+            .innerJoin("price_tiers", "price_tiers.id", "product_prices.price_tier_id")
+            .select(["product_prices.product_unit_id", "price_tiers.code as tier", "product_prices.min_qty", "product_prices.price"])
+            .where("product_prices.product_unit_id", "in", units.map((u) => u.id))
+            .orderBy("price_tiers.code")
+            .orderBy("product_prices.min_qty")
+            .execute()
+        : [];
+
+      return products.map(({ cost_price, ...p }) => ({
+        ...p,
+        ...(canSeeCost && { costPrice: cost_price }),
+        units: units
+          .filter((u) => u.product_id === p.id)
+          .map(({ product_id: _, ...u }) => ({
+            ...u,
+            prices: prices
+              .filter((pr) => pr.product_unit_id === u.id)
+              .map((pr) => ({ tier: pr.tier, minQty: pr.min_qty, price: pr.price })),
+          })),
+      }));
+    });
+  });
+
+  app.post("/products", async (req, reply) => {
+    if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
+    const body = createBody.safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: body.error.issues.map((i) => i.message).join(", ") });
+    const b = body.data;
+    const tenant_id = req.user.tid;
+
+    try {
+      const id = await withTenant(tenant_id, async (trx) => {
+        const unitIds = new Map((await trx.selectFrom("units").select(["code", "id"]).execute()).map((r) => [r.code, r.id]));
+        const tierIds = new Map((await trx.selectFrom("price_tiers").select(["code", "id"]).execute()).map((r) => [r.code, r.id]));
+        const unitId = (c: string) => unitIds.get(c) ?? fail400(`satuan ${c} tidak ada`);
+        const tierId = (c: string) => tierIds.get(c) ?? fail400(`tingkat harga ${c} tidak ada`);
+
+        const product = await trx
+          .insertInto("products")
+          .values({
+            tenant_id,
+            sku: b.sku,
+            name: b.name,
+            base_unit_id: unitId(b.baseUnit),
+            min_stock: b.minStock,
+            cost_price: b.costPrice,
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow();
+
+        for (const u of b.units) {
+          const pu = await trx
+            .insertInto("product_units")
+            .values({
+              tenant_id,
+              product_id: product.id,
+              unit_id: unitId(u.unit),
+              conversion: u.conversion,
+              barcode: u.barcode ?? null,
+              is_default_sale: u.isDefaultSale,
+              is_default_purchase: u.isDefaultPurchase,
+            })
+            .returning("id")
+            .executeTakeFirstOrThrow();
+
+          if (u.prices.length) {
+            await trx
+              .insertInto("product_prices")
+              .values(u.prices.map((p) => ({ tenant_id, product_unit_id: pu.id, price_tier_id: tierId(p.tier), min_qty: p.minQty, price: p.price })))
+              .execute();
+          }
+        }
+        return product.id;
+      });
+      return reply.code(201).send({ id });
+    } catch (err) {
+      if (err instanceof Error && "code" in err && err.code === "23505") {
+        return reply.code(409).send({ error: "SKU, barcode, atau harga sudah dipakai" });
+      }
+      throw err;
+    }
+  });
+}
