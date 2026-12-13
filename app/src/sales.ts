@@ -21,10 +21,18 @@ const createBody = z.object({
 });
 const params = z.object({ id: z.string().uuid() });
 const voidBody = z.object({ reason: z.string().trim().max(200).optional() });
+const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+});
 const listQuery = z.object({
   q: z.string().trim().max(100).default(""),
+  from: dateOnly.optional(),
+  to: dateOnly.optional(),
+  status: z.enum(["all", "completed", "void"]).default("all"),
   limit: z.coerce.number().int().min(1).max(200).default(50),
-});
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+}).refine((query) => !query.from || !query.to || query.from <= query.to, "tanggal awal melewati tanggal akhir");
 
 export function fail(statusCode: number, message: string): never {
   throw Object.assign(new Error(message), { statusCode });
@@ -273,7 +281,7 @@ export async function salesRoutes(app: FastifyInstance) {
   app.get("/sales", async (req, reply) => {
     const query = listQuery.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
-    const { q, limit } = query.data;
+    const { q, from, to, status, limit, offset } = query.data;
     const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
     return withTenant(req.user.tid, (trx) => {
       let select = trx
@@ -288,8 +296,12 @@ export async function salesRoutes(app: FastifyInstance) {
           "customers.name as customer",
         ])
         .orderBy("sales.sold_at", "desc")
-        .limit(limit);
+        .limit(limit)
+        .offset(offset);
       if (q) select = select.where((eb) => eb.or([eb("sales.invoice_no", "ilike", like), eb("customers.name", "ilike", like)]));
+      if (status !== "all") select = select.where("sales.status", "=", status);
+      if (from) select = select.where(sql<boolean>`(sales.sold_at at time zone 'Asia/Jakarta')::date >= ${from}::date`, "=", true);
+      if (to) select = select.where(sql<boolean>`(sales.sold_at at time zone 'Asia/Jakarta')::date <= ${to}::date`, "=", true);
       return select.execute();
     });
   });

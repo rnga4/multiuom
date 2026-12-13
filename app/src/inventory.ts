@@ -15,6 +15,8 @@ const body = z
     note: z.string().trim().min(3, "catatan wajib diisi").max(200),
   })
   .refine((b) => b.type !== "opening" || b.qty > 0, "stok awal harus positif");
+const locationParams = z.object({ warehouseId: z.string().uuid(), productId: z.string().uuid() });
+const locationBody = z.object({ location: z.string().trim().max(120).nullable() });
 
 export async function inventoryRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
@@ -83,8 +85,10 @@ export async function inventoryRoutes(app: FastifyInstance) {
       warehouseId?: string;
       type?: string;
       limit?: string;
+      offset?: string;
     };
     const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 300);
+    const offset = Math.min(Math.max(Math.floor(Number(q.offset) || 0), 0), 2147483647);
 
     let productId: string | undefined;
     if (q.productId) {
@@ -161,12 +165,95 @@ export async function inventoryRoutes(app: FastifyInstance) {
           ${prodFilter}
           ${whFilter}
           ${typeFilter}
-        order by sm.occurred_at desc
+        order by sm.occurred_at desc, sm.id desc
         limit ${limit}
+        offset ${offset}
       `.execute(trx);
       return res.rows;
     });
 
     return rows;
+  });
+
+  app.get("/stock/locations", async (req, reply) => {
+    const query = z.object({ warehouseId: z.string().uuid().optional() }).safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "warehouseId tidak valid" });
+    return withTenant(req.user.tid, async (trx) => {
+      let select = trx
+        .selectFrom("product_warehouse_locations as locations")
+        .innerJoin("products", "products.id", "locations.product_id")
+        .innerJoin("warehouses", "warehouses.id", "locations.warehouse_id")
+        .select([
+          "locations.product_id as productId",
+          "locations.warehouse_id as warehouseId",
+          "products.sku",
+          "products.name as productName",
+          "warehouses.code as warehouseCode",
+          "warehouses.name as warehouseName",
+          "locations.location",
+        ])
+        .orderBy("products.name")
+        .orderBy("warehouses.code");
+      if (query.data.warehouseId) select = select.where("locations.warehouse_id", "=", query.data.warehouseId);
+      return select.execute();
+    });
+  });
+
+  app.put("/stock/locations/:warehouseId/:productId", async (req, reply) => {
+    if (req.user.role === "cashier") return reply.code(403).send({ error: "forbidden" });
+    const params = locationParams.safeParse(req.params);
+    const parsed = locationBody.safeParse(req.body);
+    if (!params.success || !parsed.success) return reply.code(400).send({ error: "input tidak valid" });
+    const { warehouseId, productId } = params.data;
+    const location = parsed.data.location || null;
+    const tenant_id = req.user.tid;
+    const userId = req.user.sub;
+
+    const result = await withTenant(tenant_id, async (trx) => {
+      const warehouse = await trx.selectFrom("warehouses").select("id").where("id", "=", warehouseId).where("is_active", "=", true).executeTakeFirst();
+      if (!warehouse) fail(404, "gudang aktif tidak ditemukan");
+      const product = await trx.selectFrom("products").select(["id", "track_stock"]).where("id", "=", productId).executeTakeFirst();
+      if (!product) fail(404, "produk tidak ditemukan");
+      if (!product.track_stock) fail(400, "produk ini tidak memakai stok");
+
+      if (!location) {
+        const deleted = await trx
+          .deleteFrom("product_warehouse_locations")
+          .where("warehouse_id", "=", warehouseId)
+          .where("product_id", "=", productId)
+          .returning("id")
+          .executeTakeFirst();
+        if (deleted) {
+          await trx.insertInto("audit_logs").values({ tenant_id, user_id: userId, action: "stock.location.clear", entity: "product_warehouse_locations", entity_id: deleted.id }).execute();
+        }
+        return null;
+      }
+
+      await trx
+        .insertInto("product_warehouse_locations")
+        .values({ tenant_id, warehouse_id: warehouseId, product_id: productId, location })
+        .onConflict((conflict) => conflict.columns(["tenant_id", "product_id", "warehouse_id"]).doUpdateSet({ location }))
+        .execute();
+      const row = await trx
+        .selectFrom("product_warehouse_locations as locations")
+        .innerJoin("products", "products.id", "locations.product_id")
+        .innerJoin("warehouses", "warehouses.id", "locations.warehouse_id")
+        .select([
+          "locations.product_id as productId",
+          "locations.warehouse_id as warehouseId",
+          "products.sku",
+          "products.name as productName",
+          "warehouses.code as warehouseCode",
+          "warehouses.name as warehouseName",
+          "locations.location",
+        ])
+        .where("locations.product_id", "=", productId)
+        .where("locations.warehouse_id", "=", warehouseId)
+        .executeTakeFirstOrThrow();
+      await trx.insertInto("audit_logs").values({ tenant_id, user_id: userId, action: "stock.location.set", entity: "product_warehouse_locations", entity_id: productId }).execute();
+      return row;
+    });
+
+    return reply.send(result ?? { deleted: true, productId, warehouseId });
   });
 }

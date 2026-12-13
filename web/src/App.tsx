@@ -1,7 +1,10 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import { cartTotal, lineTotal, pickPrice, toBaseQty } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
+import { getReceiptPaperWidth, printReceipt, saveReceiptPaperWidth, type ReceiptPaperWidth } from "./printing";
+import { ReceiptPrintBrand, ReceiptPrintFooter } from "./receipt-print";
+import { readSessionDraft, saveSessionDraft, sessionDraftKey } from "./session-draft";
+import { notifyError, notifySuccess, vibrateForAction } from "./feedback";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
 import { Master, Piutang, Riwayat } from "./pages";
 import { Stok } from "./stok";
@@ -17,12 +20,15 @@ interface CartLine {
 interface SaleResult {
   invoiceNo: string;
   total: string;
+  subtotal: string;
+  discount: string;
+  received: string;
   change: string;
   outstanding: string;
   methodLabel: string;
   customerName?: string;
   printedAt: string;
-  lines: { name: string; unit: string; qty: string; total: string }[];
+  lines: { name: string; unit: string; qty: string; unitPrice: string; total: string }[];
 }
 
 function priceAt(unit: ProductUnit, qty: string, tier: string): string | null {
@@ -79,6 +85,7 @@ export default function App() {
         await api("/auth/logout", { method: "POST" }).catch(() => {});
         setTokens(null);
         setMe(null);
+      notifySuccess("Berhasil keluar");
       }}
     />
   );
@@ -114,10 +121,21 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
               ["stok", "Stok"],
               ["master", "Master"],
             ];
-  const [tab, setTab] = useState<Tab>(tabs[0]![0]);
+  const menuDraftKey = sessionDraftKey(me.id, "active-menu");
+  const [tab, setTab] = useState<Tab>(() => {
+    const saved = readSessionDraft<Tab | null>(menuDraftKey, null);
+    return saved && tabs.some(([id]) => id === saved) ? saved : tabs[0]![0];
+  });
+  useEffect(() => saveSessionDraft(menuDraftKey, tab), [menuDraftKey, tab]);
   const [menuOpen, setMenuOpen] = useState(false);
   const kasirVisited = useRef(false);
+  const pembelianVisited = useRef(false);
+  const stokVisited = useRef(false);
+  const masterVisited = useRef(false);
   if (tab === "kasir") kasirVisited.current = true;
+  if (tab === "pembelian") pembelianVisited.current = true;
+  if (tab === "stok") stokVisited.current = true;
+  if (tab === "master") masterVisited.current = true;
 
   return (
     <div className="app">
@@ -142,6 +160,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
               className={tab === id ? "pill on" : "pill"}
               onClick={() => {
                 setTab(id);
+                saveSessionDraft(menuDraftKey, id);
                 setMenuOpen(false);
               }}
             >
@@ -158,15 +177,15 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
       </header>
       {tab === "dashboard" && <OwnerDashboard />}
       {kasirVisited.current && (
-        <div hidden={tab !== "kasir"}>
+        <div className={`menu-keepalive ${tab === "kasir" ? "menu-active" : ""}`} hidden={tab !== "kasir"}>
           <Kasir active={tab === "kasir"} />
         </div>
       )}
       {tab === "riwayat" && <Riwayat me={me} />}
       {tab === "piutang" && <Piutang />}
-      {tab === "pembelian" && <Pembelian me={me} />}
-      {tab === "stok" && <Stok me={me} />}
-      {tab === "master" && <Master me={me} />}
+      {pembelianVisited.current && <div className={`menu-keepalive ${tab === "pembelian" ? "menu-active" : ""}`} hidden={tab !== "pembelian"}><Pembelian me={me} /></div>}
+      {stokVisited.current && <div className={`menu-keepalive ${tab === "stok" ? "menu-active" : ""}`} hidden={tab !== "stok"}><Stok me={me} /></div>}
+      {masterVisited.current && <div className={`menu-keepalive ${tab === "master" ? "menu-active" : ""}`} hidden={tab !== "master"}><Master me={me} /></div>}
     </div>
   );
 }
@@ -190,8 +209,10 @@ function Login({ onLogin }: { onLogin: (me: Me) => void }) {
       });
       setTokens(tokens);
       onLogin(await api<Me>("/auth/me"));
+      notifySuccess("Berhasil masuk");
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal masuk", err);
     } finally {
       setBusy(false);
     }
@@ -230,7 +251,14 @@ function Kasir({ active }: { active: boolean }) {
   const [customerQ, setCustomerQ] = useState("");
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customer, setCustomer] = useState<Customer | null>(null);
+  const [quickCustomerOpen, setQuickCustomerOpen] = useState(false);
+  const [quickCustomerName, setQuickCustomerName] = useState("");
+  const [quickCustomerPhone, setQuickCustomerPhone] = useState("");
+  const [quickCustomerBusy, setQuickCustomerBusy] = useState(false);
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [addedUnitId, setAddedUnitId] = useState<string | null>(null);
+  const [cartBump, setCartBump] = useState(false);
+  const addAnimationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [discount, setDiscount] = useState("");
   const [payment, setPayment] = useState("");
   const [paymentTouched, setPaymentTouched] = useState(false);
@@ -240,6 +268,7 @@ function Kasir({ active }: { active: boolean }) {
   const [result, setResult] = useState<SaleResult | null>(null);
   const saleId = useRef<string | null>(null);
   const errRef = useRef<HTMLDivElement | null>(null);
+  const receiptRef = useRef<HTMLDivElement | null>(null);
   const payRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (error) errRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -309,6 +338,40 @@ function Kasir({ active }: { active: boolean }) {
 
   const tier = customer?.tier ?? tiers.find((t) => t.isDefault)?.code ?? tiers[0]?.code ?? "";
 
+  async function createCustomerFromCheckout(event: FormEvent) {
+    event.preventDefault();
+    const name = quickCustomerName.trim();
+    if (!name) return;
+    setQuickCustomerBusy(true);
+    try {
+      const created = await api<{ id: string }>("/customers", {
+        method: "POST",
+        body: JSON.stringify({ name, phone: quickCustomerPhone.trim(), tier: "ECER", creditLimit: 0, paymentTermDays: 0 }),
+      });
+      const createdCustomer: Customer = {
+        id: created.id,
+        name,
+        phone: quickCustomerPhone.trim() || null,
+        creditLimit: "0",
+        paymentTermDays: 0,
+        tier: "ECER",
+        isActive: true,
+      };
+      setCustomer(createdCustomer);
+      setCustomers([]);
+      setCustomerQ("");
+      setQuickCustomerOpen(false);
+      setQuickCustomerName("");
+      setQuickCustomerPhone("");
+      notifySuccess("Pelanggan ditambahkan dan dipilih", name);
+    } catch (err) {
+      setError((err as Error).message);
+      notifyError("Gagal menambahkan pelanggan", err);
+    } finally {
+      setQuickCustomerBusy(false);
+    }
+  }
+
   const totals = useMemo(() => {
     if (!cart.length) return null;
     try {
@@ -328,12 +391,20 @@ function Kasir({ active }: { active: boolean }) {
   }, [totals, paymentTouched]);
 
   function add(p: Product, unit: ProductUnit) {
+    vibrateForAction();
     setResult(null);
     setUndoCart(null);
-    if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate(20);
+    notifySuccess(`${p.name} ditambahkan ke keranjang`, `Satuan: ${unit.unit}`);
+    setAddedUnitId(unit.id);
+    setCartBump(true);
+    if (addAnimationTimer.current) clearTimeout(addAnimationTimer.current);
+    addAnimationTimer.current = setTimeout(() => {
+      setAddedUnitId(null);
+      setCartBump(false);
+      addAnimationTimer.current = null;
+    }, 460);
     setCart((c) => {
       const i = c.findIndex((l) => l.unit.id === unit.id);
-      toast.success(`${p.name} ditambahkan ke keranjang`, { description: `Satuan: ${unit.unit}` });
       if (i < 0) return [...c, { productId: p.id, unit, name: p.name, qty: "1" }];
       const next = [...c];
       next[i] = { ...next[i]!, qty: String(Number(next[i]!.qty) + 1) };
@@ -346,7 +417,9 @@ function Kasir({ active }: { active: boolean }) {
   }
 
   function remove(i: number) {
+    const item = cart[i];
     setCart((c) => c.filter((_, j) => j !== i));
+    if (item) notifySuccess(`${item.name} dihapus dari keranjang`);
   }
 
   /** Enter di kolom cari / scan barcode: cari ke server (daftar di layar bisa masih basi). */
@@ -372,11 +445,15 @@ function Kasir({ active }: { active: boolean }) {
         if (p && u) hit = { p, u };
       }
       if (!hit) {
-        setError(found.length ? "Ada beberapa produk yang cocok, pilih dari daftar." : `Produk atau barcode "${raw.trim()}" tidak ditemukan.`);
+        const message = found.length ? "Ada beberapa produk yang cocok, pilih dari daftar." : `Produk atau barcode "${raw.trim()}" tidak ditemukan.`;
+        setError(message);
+        notifyError("Produk tidak dapat ditambahkan", message);
         return;
       }
       if (!priceAt(hit.u, "1", tier)) {
-        setError(`Harga ${hit.p.name} (${hit.u.unit}) belum di-set.`);
+        const message = `Harga ${hit.p.name} (${hit.u.unit}) belum di-set.`;
+        setError(message);
+        notifyError("Produk tidak dapat ditambahkan", message);
         return;
       }
       add(hit.p, hit.u);
@@ -384,11 +461,13 @@ function Kasir({ active }: { active: boolean }) {
       searchRef.current?.focus();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Pencarian produk gagal", err);
     }
   }
 
   async function checkout() {
     if (!totals || !cart.length) return;
+    vibrateForAction();
     setBusy(true);
     setError("");
     setResult(null);
@@ -409,6 +488,9 @@ function Kasir({ active }: { active: boolean }) {
       const methodLabel = method === "cash" ? "Tunai" : method === "transfer" ? "Transfer" : method === "qris" ? "QRIS" : "Lain";
       setResult({
         ...res,
+        subtotal: totals.subtotal,
+        discount: totals.discount,
+        received: String(paid),
         methodLabel,
         customerName: customer?.name,
         printedAt: new Date().toLocaleString("id-ID"),
@@ -416,10 +498,11 @@ function Kasir({ active }: { active: boolean }) {
           name: l.name,
           unit: l.unit.unit,
           qty: l.qty,
+          unitPrice: priceAt(l.unit, l.qty, tier) ?? "0.00",
           total: lineAt(l.unit, l.qty, tier) ?? "0.00",
         })),
       });
-      toast.success("Transaksi berhasil disimpan", { description: `Nota ${res.invoiceNo}` });
+      notifySuccess("Transaksi berhasil disimpan", `Nota ${res.invoiceNo}`);
       setCart([]);
       setUndoCart(null);
       setQ("");
@@ -433,13 +516,14 @@ function Kasir({ active }: { active: boolean }) {
     } catch (err) {
       const message = (err as Error).message;
       setError(message);
-      toast.error("Transaksi gagal", { description: message });
+      notifyError("Transaksi gagal", message);
     } finally {
       setBusy(false);
     }
   }
 
   const [copiedReceipt, setCopiedReceipt] = useState(false);
+  const [receiptPaperWidth, setReceiptPaperWidth] = useState<ReceiptPaperWidth>(getReceiptPaperWidth);
   const [showAllProducts, setShowAllProducts] = useState(false);
   const grand = Number(totals?.total ?? 0);
   const paid = payment === "" ? grand : Number(payment);
@@ -533,7 +617,7 @@ function Kasir({ active }: { active: boolean }) {
         <section className="right">
           <div className="cart-head">
             <h3>
-              Keranjang{cart.length > 0 ? <span className="cart-count">{cart.length} item</span> : null}
+              Keranjang{cart.length > 0 ? <span className={cartBump ? "cart-count cart-count-bump" : "cart-count"}>{cart.length} item</span> : null}
             </h3>
             {cart.length > 0 && (
               <button
@@ -545,6 +629,7 @@ function Kasir({ active }: { active: boolean }) {
                   setPayment("");
                   setPaymentTouched(false);
                   saleId.current = null;
+                  notifySuccess("Keranjang dikosongkan");
                 }}
               >
                 Kosongkan
@@ -561,6 +646,7 @@ function Kasir({ active }: { active: boolean }) {
                   onClick={() => {
                     setCart(undoCart);
                     setUndoCart(null);
+                    notifySuccess("Keranjang dipulihkan");
                   }}
                 >
                   Batalkan kosongkan ({undoCart.length})
@@ -571,7 +657,7 @@ function Kasir({ active }: { active: boolean }) {
           {cart.length > 0 && (
             <div className="cart-items">
               {cart.map((l, i) => (
-                <div className="cartline" key={l.unit.id}>
+                <div className={addedUnitId === l.unit.id ? "cartline cartline-added" : "cartline"} key={l.unit.id}>
                   <div>
                     {l.name} <small>({l.unit.unit})</small>
                     {(() => {
@@ -678,6 +764,29 @@ function Kasir({ active }: { active: boolean }) {
                       </button>
                     ))}
                   </div>
+                )}
+                <button
+                  type="button"
+                  className="customer-quick-toggle"
+                  onClick={() => {
+                    setQuickCustomerName(customerQ.trim());
+                    setQuickCustomerPhone("");
+                    setQuickCustomerOpen((open) => !open);
+                  }}
+                >
+                  + Tambah pelanggan baru
+                </button>
+                {quickCustomerOpen && (
+                  <form className="customer-quick-form" onSubmit={(event) => void createCustomerFromCheckout(event)}>
+                    <strong>Pelanggan baru</strong>
+                    <label>Nama<input value={quickCustomerName} onChange={(event) => setQuickCustomerName(event.target.value)} maxLength={120} autoComplete="name" required /></label>
+                    <label>Nomor telepon (opsional)<input type="tel" inputMode="tel" value={quickCustomerPhone} onChange={(event) => setQuickCustomerPhone(event.target.value)} maxLength={30} autoComplete="tel" /></label>
+                    <small className="muted">Profil dibuat sebagai pelanggan ecer tanpa fasilitas piutang.</small>
+                    <div className="customer-quick-actions">
+                      <button type="button" onClick={() => setQuickCustomerOpen(false)} disabled={quickCustomerBusy}>Batal</button>
+                      <button type="submit" className="pay" disabled={quickCustomerBusy || !quickCustomerName.trim()}>{quickCustomerBusy ? "Menyimpan…" : "Simpan & pilih"}</button>
+                    </div>
+                  </form>
                 )}
               </>
             )}
@@ -802,10 +911,21 @@ function Kasir({ active }: { active: boolean }) {
           </div>
 
           {result && (
-            <div className="receipt">
+            <div className="receipt" ref={receiptRef}>
+              <ReceiptPrintBrand />
               <div className="receipt-head">
                 <h3>Struk</h3>
-                <div className="receipt-actions">
+                <div className="receipt-actions print-controls">
+                  <label className="print-width-control">Kertas
+                    <select value={receiptPaperWidth} onChange={(event) => {
+                      const width = event.target.value as ReceiptPaperWidth;
+                      setReceiptPaperWidth(width);
+                      saveReceiptPaperWidth(width);
+                    }}>
+                      <option value="58">58 mm</option>
+                      <option value="80">80 mm</option>
+                    </select>
+                  </label>
                   <button
                     type="button"
                     onClick={() => {
@@ -814,41 +934,51 @@ function Kasir({ active }: { active: boolean }) {
                         `Waktu: ${result.printedAt}`,
                         ...(result.customerName ? [`Pelanggan: ${result.customerName}`] : []),
                         `Metode: ${result.methodLabel}`,
-                        ...result.lines.map((l) => `${l.name} x ${l.qty} ${l.unit} = ${rupiah(l.total)}`),
+                        ...result.lines.map((l) => `${l.name}: ${l.qty} ${l.unit} x ${rupiah(l.unitPrice)} = ${rupiah(l.total)}`),
+                        `Subtotal: ${rupiah(result.subtotal)}`,
+                        ...(Number(result.discount) > 0 ? [`Diskon: -${rupiah(result.discount)}`] : []),
                         `Total: ${rupiah(result.total)}`,
+                        `Diterima: ${rupiah(result.received)}`,
                       ];
                       if (Number(result.change) > 0) lines.push(`Kembali: ${rupiah(result.change)}`);
                       if (Number(result.outstanding) > 0) lines.push(`Piutang: ${rupiah(result.outstanding)}`);
                       navigator.clipboard?.writeText(lines.join("\n")).then(() => {
                         setCopiedReceipt(true);
                         setTimeout(() => setCopiedReceipt(false), 1800);
-                        toast.success("Struk berhasil disalin");
-                      }).catch(() => toast.error("Struk gagal disalin"));
+                        notifySuccess("Struk berhasil disalin");
+                      }).catch((err: unknown) => notifyError("Struk gagal disalin", err));
                     }}
                   >
                     {copiedReceipt ? "Tersalin" : "Salin Struk"}
                   </button>
-                  <button type="button" onClick={() => window.print()}>
+                  <button type="button" onClick={() => { notifySuccess("Membuka pratinjau cetak"); printReceipt(receiptRef.current, receiptPaperWidth); }}>
                     Cetak
                   </button>
                 </div>
               </div>
               <p className="muted">
-                {result.invoiceNo} · {result.methodLabel}
+                {result.invoiceNo} · {result.printedAt} · {result.methodLabel}
                 {result.customerName ? ` · ${result.customerName}` : ""}
               </p>
               {result.lines.map((l, i) => (
                 <div className="rline" key={i}>
                   <span>
-                    {l.name} × {l.qty} {l.unit}
+                    {l.name}
+                    <small className="receipt-item-meta">{l.qty} {l.unit} × {rupiah(l.unitPrice)}</small>
                   </span>
                   <span>{rupiah(l.total)}</span>
                 </div>
               ))}
               <div className="rline">
+                <span>Subtotal</span>
+                <span>{rupiah(result.subtotal)}</span>
+              </div>
+              {Number(result.discount) > 0 && <div className="rline"><span>Diskon</span><span>-{rupiah(result.discount)}</span></div>}
+              <div className="rline receipt-total">
                 <b>Total</b>
                 <b>{rupiah(result.total)}</b>
               </div>
+              <div className="rline"><span>Diterima</span><span>{rupiah(result.received)}</span></div>
               {Number(result.change) > 0 && (
                 <div className="rline">
                   <span>Kembali</span>
@@ -861,7 +991,7 @@ function Kasir({ active }: { active: boolean }) {
                   <span>{rupiah(result.outstanding)}</span>
                 </div>
               )}
-              <button onClick={() => window.print()}>Cetak</button>
+              <ReceiptPrintFooter />
             </div>
           )}
         </section>

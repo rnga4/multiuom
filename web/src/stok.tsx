@@ -1,6 +1,9 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { Me, Product, StockRow } from "./lib";
+import { downloadCsv } from "./csv";
+import { notifyError, notifySuccess } from "./feedback";
+import { clearSessionDraft, readSessionDraft, saveSessionDraft, sessionDraftKey } from "./session-draft";
+import type { Me, Product, StockLocation, StockRow } from "./lib";
 
 type Warehouse = { id: string; code: string; name: string; address: string | null; isDefault: boolean; isActive: boolean };
 
@@ -22,6 +25,7 @@ type Movement = {
 };
 
 const fmt = (n: number, d = 4) => n.toLocaleString("id-ID", { maximumFractionDigits: d });
+const localDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
 const MOVEMENT_LABELS: Record<string, string> = {
   opening: "Stok Awal",
@@ -126,6 +130,84 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
+function LocationModal({
+  product,
+  warehouses,
+  defaultWhId,
+  locations,
+  onClose,
+  onSaved,
+}: {
+  product: StockRow;
+  warehouses: Warehouse[];
+  defaultWhId: string;
+  locations: StockLocation[];
+  onClose: () => void;
+  onSaved: (location: StockLocation | null, warehouseId: string) => void;
+}) {
+  const [warehouseId, setWarehouseId] = useState(defaultWhId || warehouses[0]?.id || "");
+  const [location, setLocation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const existing = locations.find((item) => item.productId === product.productId && item.warehouseId === warehouseId);
+
+  useEffect(() => setLocation(existing?.location ?? ""), [warehouseId, existing?.location]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!warehouseId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<StockLocation | { deleted: true }>(`/stock/locations/${encodeURIComponent(warehouseId)}/${encodeURIComponent(product.productId)}`, {
+        method: "PUT",
+        body: JSON.stringify({ location: location.trim() || null }),
+      });
+      const saved = "location" in result ? result : null;
+      notifySuccess(saved ? "Lokasi barang diperbarui" : "Lokasi barang dihapus", `${product.sku} · ${warehouses.find((w) => w.id === warehouseId)?.code ?? "gudang"}`);
+      onSaved(saved, warehouseId);
+    } catch (err) {
+      setError((err as Error).message);
+      notifyError("Lokasi barang gagal disimpan", err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="Lokasi penyimpanan barang" onClose={onClose}>
+      <form className="stk-form" onSubmit={(event) => void submit(event)}>
+        <div className="stk-location-product">
+          <b>{product.name}</b>
+          <small>{product.sku}</small>
+        </div>
+        {warehouses.length === 0 ? (
+          <p className="muted">Belum ada gudang aktif untuk diatur.</p>
+        ) : (
+          <>
+            <label className="stk-field">
+              <span>Gudang</span>
+              <select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)} required>
+                {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.code} — {warehouse.name}</option>)}
+              </select>
+            </label>
+            <label className="stk-field">
+              <span>Lokasi utama</span>
+              <input value={location} onChange={(event) => setLocation(event.target.value)} maxLength={120} placeholder="Contoh: Rak A · Baris 2 · Slot 04" />
+            </label>
+            <small className="muted">Satu lokasi utama per barang di setiap gudang. Kosongkan kolom untuk menghapus lokasi.</small>
+          </>
+        )}
+        {error && <div className="error" role="alert">{error}</div>}
+        <div className="stk-modal-actions">
+          <button type="button" onClick={onClose} disabled={busy}>Batal</button>
+          {warehouses.length > 0 && <button className="pay" disabled={busy || (!location.trim() && !existing)}>{busy ? "Menyimpan…" : location.trim() ? "Simpan lokasi" : "Hapus lokasi"}</button>}
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 /** cari produk lewat server (nama, SKU, atau barcode), tidak terbatas 100 produk pertama */
 function ProductPicker({ value, onPick, autoFocus }: { value: Product | null; onPick: (p: Product | null) => void; autoFocus?: boolean }) {
   const [q, setQ] = useState("");
@@ -219,43 +301,62 @@ function ProductPicker({ value, onPick, autoFocus }: { value: Product | null; on
 
 // ---------- modal: stok masuk / koreksi ----------
 
+type AdjustDraft = { product: Product | null; unitId: string; mode: StockAdjustMode; direction?: "in" | "out" | ""; qty: string; note: string; whId: string };
+
 function AdjustModal({
+  userId,
   product: initial,
+  initialMode,
   warehouses,
   defaultWhId,
   onClose,
   onDone,
 }: {
+  userId: string;
   product: Product | null;
+  initialMode?: StockAdjustMode;
   warehouses: Warehouse[];
   defaultWhId: string;
   onClose: () => void;
   onDone: (msg: string) => void;
 }) {
-  const [product, setProduct] = useState<Product | null>(initial);
-  const [unitId, setUnitId] = useState(initial ? (baseUnitOf(initial)?.id ?? "") : "");
-  const [mode, setMode] = useState<"in" | "out" | "opening">("in");
-  const [qty, setQty] = useState("");
-  const [note, setNote] = useState("");
-  const [whId, setWhId] = useState(defaultWhId);
+  const draftKey = sessionDraftKey(userId, "stock-adjust");
+  const [draft] = useState(() => readSessionDraft<AdjustDraft>(draftKey, { product: null, unitId: "", mode: "in", qty: "", note: "", whId: "" }));
+  const [product, setProduct] = useState<Product | null>(initial ?? draft.product);
+  const [unitId, setUnitId] = useState(draft.unitId || (initial ?? draft.product ? (baseUnitOf(initial ?? draft.product!)?.id ?? "") : ""));
+  const [mode, setMode] = useState<AdjustDraft["mode"]>(initialMode ?? (draft.mode === "out" ? "correction" : draft.mode));
+  const [direction, setDirection] = useState<"in" | "out" | "">(initialMode === "correction" ? "" : draft.mode === "out" ? "out" : draft.direction ?? "");
+  const [qty, setQty] = useState(draft.qty);
+  const [note, setNote] = useState(draft.note);
+  const [whId, setWhId] = useState(draft.whId || defaultWhId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const stockMap = useStockMap(whId);
 
+  useEffect(() => {
+    if (!whId && defaultWhId) setWhId(defaultWhId);
+  }, [whId, defaultWhId]);
+
+  useEffect(() => {
+    if (!product && !qty && !note && mode === "in" && whId === defaultWhId) clearSessionDraft(draftKey);
+    else saveSessionDraft<AdjustDraft>(draftKey, { product, unitId, mode, direction, qty, note, whId });
+  }, [draftKey, product, unitId, mode, direction, qty, note, whId, defaultWhId]);
+
   const unit = product?.units.find((u) => u.id === unitId);
   const current = product && stockMap ? (stockMap[product.id] ?? 0) : null;
   const qtyNum = Number(qty) || 0;
-  const delta = (mode === "out" ? -1 : 1) * qtyNum * Number(unit?.conversion ?? 1);
+  const isOut = mode === "out" || (mode === "correction" && direction === "out");
+  const delta = (isOut ? -1 : 1) * qtyNum * Number(unit?.conversion ?? 1);
   const after = current === null ? null : current + delta;
   const negative = after !== null && after < 0;
   const wh = warehouses.find((w) => w.id === whId);
 
   const noteChips =
     mode === "in"
-      ? ["Kiriman supplier", "Retur dari pelanggan", "Selisih hitung"]
-      : mode === "out"
-        ? ["Barang pecah", "Barang rusak", "Barang hilang", "Selisih hitung"]
-        : ["Stok awal"];
+      ? ["Kiriman supplier", "Retur dari pelanggan"]
+      : mode === "correction"
+        ? direction === "out" ? ["Selisih hitung", "Barang rusak", "Barang hilang"] : direction === "in" ? ["Selisih hitung", "Barang ditemukan", "Retur pelanggan"] : []
+        : mode === "out" ? ["Barang pecah", "Barang rusak", "Barang hilang"] : ["Stok awal"];
 
   function pick(p: Product | null) {
     setProduct(p);
@@ -272,21 +373,23 @@ function AdjustModal({
         method: "POST",
         body: JSON.stringify({
           productUnitId: unitId,
-          qty: mode === "out" ? -qtyNum : qtyNum,
+          qty: isOut ? -qtyNum : qtyNum,
           type: mode === "opening" ? "opening" : "adjustment",
           note: note.trim(),
           ...(whId ? { warehouseId: whId } : {}),
         }),
       });
+      clearSessionDraft(draftKey);
       onDone(`Tersimpan. Stok ${product.name}${wh ? ` di ${wh.code}` : ""} sekarang ${fmt(Number(res.stockAfter))} ${product.baseUnit}.`);
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menyimpan perubahan stok", err);
       setBusy(false);
     }
   }
 
   return (
-    <Modal title="Stok masuk / koreksi" onClose={onClose}>
+    <Modal title={mode === "correction" ? "Koreksi stok" : mode === "opening" ? "Stok awal" : "Stok masuk"} onClose={onClose}>
       <form className="stk-form" onSubmit={submit}>
         <div className="stk-field">
           <span>Produk</span>
@@ -294,16 +397,23 @@ function AdjustModal({
         </div>
 
         <div className="stk-seg" role="group" aria-label="Jenis perubahan">
-          <button type="button" className={mode === "in" ? "on" : ""} onClick={() => setMode("in")}>
-            + Stok masuk
+          <button type="button" className={mode === "in" ? "on" : ""} onClick={() => { setMode("in"); setDirection(""); }}>
+            Stok masuk
           </button>
-          <button type="button" className={mode === "out" ? "on" : ""} onClick={() => setMode("out")}>
-            − Rusak / hilang
+          <button type="button" className={mode === "correction" || mode === "out" ? "on" : ""} onClick={() => { setMode("correction"); setDirection(""); }}>
+            Koreksi
           </button>
-          <button type="button" className={mode === "opening" ? "on" : ""} onClick={() => setMode("opening")}>
+          <button type="button" className={mode === "opening" ? "on" : ""} onClick={() => { setMode("opening"); setDirection(""); }}>
             Stok awal
           </button>
         </div>
+
+        {mode === "correction" && (
+          <div className="stk-seg stk-direction" role="group" aria-label="Arah koreksi stok">
+            <button type="button" className={direction === "in" ? "on" : ""} onClick={() => setDirection("in")}>Tambah stok</button>
+            <button type="button" className={direction === "out" ? "on" : ""} onClick={() => setDirection("out")}>Kurangi stok</button>
+          </div>
+        )}
 
         <div className="stk-two">
           <label className="stk-field">
@@ -341,20 +451,20 @@ function AdjustModal({
           <span>Catatan</span>
           <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="mis. kiriman supplier, barang pecah" required minLength={3} />
         </label>
-        <div className="stk-notechips">
+        {noteChips.length > 0 && <div className="stk-notechips">
           {noteChips.map((c) => (
             <button type="button" key={c} onClick={() => setNote(c)}>
               {c}
             </button>
           ))}
-        </div>
+        </div>}
 
         {product && current !== null && (
           <div className={negative ? "stk-preview is-bad" : "stk-preview"}>
             <span>
               Stok {wh?.code ?? "saat ini"}: <b>{fmt(current)}</b> {product.baseUnit}
             </span>
-            {qtyNum > 0 && (
+            {qtyNum > 0 && (mode !== "correction" || !!direction) && (
               <span>
                 → setelah: <b>{fmt(after ?? 0)}</b> {product.baseUnit}
               </span>
@@ -368,7 +478,7 @@ function AdjustModal({
             {error}
           </div>
         )}
-        <button className="pay" disabled={busy || !product || !unitId || qtyNum <= 0 || note.trim().length < 3 || negative}>
+        <button className="pay" disabled={busy || !product || !unitId || qtyNum <= 0 || note.trim().length < 3 || negative || (mode === "correction" && !direction)}>
           {busy ? "Menyimpan…" : "Simpan"}
         </button>
       </form>
@@ -378,28 +488,45 @@ function AdjustModal({
 
 // ---------- modal: transfer antar-gudang ----------
 
+type TransferDraft = { product: Product | null; unitId: string; fromId: string; toId: string; qty: string; note: string };
+
 function TransferModal({
+  userId,
   product: initial,
   warehouses,
   defaultFromId,
   onClose,
   onDone,
 }: {
+  userId: string;
   product: Product | null;
   warehouses: Warehouse[];
   defaultFromId: string;
   onClose: () => void;
   onDone: (msg: string) => void;
 }) {
-  const [product, setProduct] = useState<Product | null>(initial);
-  const [unitId, setUnitId] = useState(initial ? (baseUnitOf(initial)?.id ?? "") : "");
-  const [fromId, setFromId] = useState(defaultFromId);
-  const [toId, setToId] = useState(() => warehouses.find((w) => w.id !== defaultFromId)?.id ?? "");
-  const [qty, setQty] = useState("");
-  const [note, setNote] = useState("");
+  const draftKey = sessionDraftKey(userId, "stock-transfer");
+  const defaultToId = warehouses.find((w) => w.id !== defaultFromId)?.id ?? "";
+  const [draft] = useState(() => readSessionDraft<TransferDraft>(draftKey, { product: null, unitId: "", fromId: "", toId: "", qty: "", note: "" }));
+  const [product, setProduct] = useState<Product | null>(initial ?? draft.product);
+  const [unitId, setUnitId] = useState(draft.unitId || (initial ?? draft.product ? (baseUnitOf(initial ?? draft.product!)?.id ?? "") : ""));
+  const [fromId, setFromId] = useState(draft.fromId || defaultFromId);
+  const [toId, setToId] = useState(draft.toId || defaultToId);
+  const [qty, setQty] = useState(draft.qty);
+  const [note, setNote] = useState(draft.note);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const fromMap = useStockMap(fromId);
+
+  useEffect(() => {
+    if (!fromId && defaultFromId) setFromId(defaultFromId);
+    if (!toId && defaultToId) setToId(defaultToId);
+  }, [fromId, toId, defaultFromId, defaultToId]);
+
+  useEffect(() => {
+    if (!product && !qty && !note && fromId === defaultFromId && toId === defaultToId) clearSessionDraft(draftKey);
+    else saveSessionDraft<TransferDraft>(draftKey, { product, unitId, fromId, toId, qty, note });
+  }, [draftKey, product, unitId, fromId, toId, qty, note, defaultFromId, defaultToId]);
 
   const unit = product?.units.find((u) => u.id === unitId);
   const available = product && fromMap ? (fromMap[product.id] ?? 0) : null;
@@ -435,11 +562,13 @@ function TransferModal({
           note: note.trim() || undefined,
         }),
       });
+      clearSessionDraft(draftKey);
       onDone(
         `Transfer ${product.name} ${fmt(Number(res.qtyBase))} ${product.baseUnit} berhasil: ${from?.code} jadi ${fmt(Number(res.fromAfter))}, ${to?.code} jadi ${fmt(Number(res.toAfter))}.`,
       );
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Transfer stok gagal", err);
       setBusy(false);
     }
   }
@@ -555,17 +684,26 @@ async function fetchSystemStock(whId: string): Promise<Record<string, string>> {
 
 const EPS = 0.00005;
 
-function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehouse[]; defaultWhId: string; onSaved: () => void }) {
-  const [whId, setWhId] = useState(defaultWhId);
-  const [lines, setLines] = useState<OpnameLine[]>([]);
+interface OpnameDraft { whId: string; lines: OpnameLine[]; note: string }
+
+function OpnamePanel({ userId, warehouses, defaultWhId, onSaved }: { userId: string; warehouses: Warehouse[]; defaultWhId: string; onSaved: () => void }) {
+  const draftKey = sessionDraftKey(userId, "stock-opname");
+  const [draft] = useState(() => readSessionDraft<OpnameDraft>(draftKey, { whId: defaultWhId, lines: [], note: "" }));
+  const [whId, setWhId] = useState(draft.whId || defaultWhId);
+  const [lines, setLines] = useState<OpnameLine[]>(draft.lines);
   const [sys, setSys] = useState<Record<string, string> | null>(null);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(draft.note);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
   const [hint, setHint] = useState("");
   const [result, setResult] = useState<OpnameResult | null>(null);
   const [focusId, setFocusId] = useState("");
+
+  useEffect(() => {
+    if (lines.length === 0 && !note.trim()) clearSessionDraft(draftKey);
+    else saveSessionDraft<OpnameDraft>(draftKey, { whId, lines, note });
+  }, [draftKey, whId, lines, note]);
 
   useEffect(() => {
     if (!whId && defaultWhId) setWhId(defaultWhId);
@@ -577,7 +715,10 @@ function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehou
     setSys(null);
     fetchSystemStock(whId)
       .then((m) => {
-        if (live) setSys(m);
+        if (live) {
+          setSys(m);
+          setLines((current) => current.map((line) => ({ ...line, system: m[line.product.id] ?? "0" })));
+        }
       })
       .catch((err) => {
         if (live) setError((err as Error).message);
@@ -625,18 +766,21 @@ function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehou
     setHint("");
     setLines((ls) => [{ product: p, unitId: baseUnitOf(p)?.id ?? "", qty: "", system: sys[p.id] ?? "0" }, ...ls]);
     setFocusId(p.id);
+    notifySuccess("Produk ditambahkan ke daftar opname", p.name);
   }
 
   const patch = (id: string, v: Partial<OpnameLine>) => setLines((ls) => ls.map((l) => (l.product.id === id ? { ...l, ...v } : l)));
 
-  async function refresh() {
+  async function refresh(showToast = false) {
     if (!whId) return;
     try {
       const m = await fetchSystemStock(whId);
       setSys(m);
       setLines((ls) => ls.map((l) => ({ ...l, system: m[l.product.id] ?? "0" })));
+      if (showToast) notifySuccess("Stok sistem diperbarui");
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal memuat ulang stok", err);
     }
   }
 
@@ -653,6 +797,7 @@ function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehou
         }),
       });
       setResult(res);
+      notifySuccess("Stok opname berhasil disimpan", `${res.warehouseCode} · ${res.counted} produk dihitung`);
       setLines((ls) => ls.filter((l) => !ready.some((r) => r.l.product.id === l.product.id)));
       setNote("");
       onSaved();
@@ -660,6 +805,7 @@ function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehou
     } catch (err) {
       const msg = (err as Error).message;
       setError(msg);
+      notifyError("Stok opname gagal disimpan", err);
       if (/berubah sejak dihitung/.test(msg)) await refresh();
     } finally {
       setBusy(false);
@@ -692,12 +838,13 @@ function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehou
         </div>
         {lines.length > 0 && (
           <>
-            <button type="button" onClick={() => void refresh()} title="Ambil ulang stok sistem terbaru">
+            <button type="button" onClick={() => void refresh(true)} title="Ambil ulang stok sistem terbaru">
               Segarkan stok
             </button>
-            <button type="button" onClick={() => setLines([])}>
-              Kosongkan
-            </button>
+            <button type="button" onClick={() => {
+              setLines([]);
+              notifySuccess("Daftar opname dikosongkan");
+            }}>Kosongkan</button>
           </>
         )}
       </div>
@@ -799,7 +946,10 @@ function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehou
                   </b>
                 )}
               </div>
-              <button type="button" className="stk-x" onClick={() => setLines((ls) => ls.filter((x) => x.product.id !== l.product.id))} aria-label={`Hapus ${l.product.name} dari daftar`}>
+              <button type="button" className="stk-x" onClick={() => {
+                setLines((ls) => ls.filter((x) => x.product.id !== l.product.id));
+                notifySuccess(`${l.product.name} dihapus dari daftar opname`);
+              }} aria-label={`Hapus ${l.product.name} dari daftar`}>
                 ×
               </button>
             </div>
@@ -859,22 +1009,28 @@ export function Stok({ me }: { me: Me }) {
       </div>
     );
   }
-  return <StokPage />;
+  return <StokPage userId={me.id} />;
 }
 
-type ModalState = { kind: "adjust" | "transfer"; product: Product | null } | null;
+type StockAdjustMode = "in" | "out" | "opening" | "correction";
+type ModalState = { kind: "adjust" | "transfer"; product: Product | null; adjustMode?: StockAdjustMode } | null;
+interface StockPageDraft { whId: string; q: string; status: "all" | "low" | "out"; shown: number; view: "daftar" | "kartu" | "opname"; modal: ModalState }
 
-function StokPage() {
+function StokPage({ userId }: { userId: string }) {
+  const draftKey = sessionDraftKey(userId, "stock-page");
+  const [draft] = useState(() => readSessionDraft<StockPageDraft>(draftKey, { whId: "", q: "", status: "all", shown: 100, view: "daftar", modal: null }));
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [whId, setWhId] = useState("");
+  const [locations, setLocations] = useState<StockLocation[]>([]);
+  const [whId, setWhId] = useState(draft.whId);
   const [rows, setRows] = useState<StockRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [q, setQ] = useState("");
-  const [status, setStatus] = useState<"all" | "low" | "out">("all");
-  const [shown, setShown] = useState(100);
-  const [view, setView] = useState<"daftar" | "kartu" | "opname">("daftar");
-  const [modal, setModal] = useState<ModalState>(null);
-  const [info, setInfo] = useState("");
+  const [q, setQ] = useState(draft.q);
+  const [status, setStatus] = useState<"all" | "low" | "out">(draft.status);
+  const [shown, setShown] = useState(draft.shown);
+  const [view, setView] = useState<"daftar" | "kartu" | "opname">(draft.view);
+  const [modal, setModal] = useState<ModalState>(draft.modal);
+  const [locationTarget, setLocationTarget] = useState<StockRow | null>(null);
+  const [, setInfo] = useState("");
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -884,6 +1040,13 @@ function StokPage() {
   const [movWh, setMovWh] = useState("");
   const [movType, setMovType] = useState("");
   const [movLimit, setMovLimit] = useState(80);
+  const [exportingMovements, setExportingMovements] = useState(false);
+
+  useEffect(() => {
+    const isCustom = !!whId || !!q || status !== "all" || shown !== 100 || view !== "daftar" || modal !== null;
+    if (!isCustom) clearSessionDraft(draftKey);
+    else saveSessionDraft<StockPageDraft>(draftKey, { whId, q, status, shown, view, modal });
+  }, [draftKey, whId, q, status, shown, view, modal]);
 
   const activeWh = useMemo(() => warehouses.filter((w) => w.isActive), [warehouses]);
   const defaultWh = activeWh.find((w) => w.isDefault) ?? activeWh[0];
@@ -892,6 +1055,12 @@ function StokPage() {
   useEffect(() => {
     api<Warehouse[]>("/warehouses")
       .then(setWarehouses)
+      .catch((err) => setError((err as Error).message));
+  }, []);
+
+  useEffect(() => {
+    api<StockLocation[]>("/stock/locations")
+      .then(setLocations)
       .catch((err) => setError((err as Error).message));
   }, []);
 
@@ -936,12 +1105,6 @@ function StokPage() {
     };
   }, [view, movProduct, movWh, movType, movLimit, reloadKey]);
 
-  useEffect(() => {
-    if (!info) return;
-    const t = setTimeout(() => setInfo(""), 7000);
-    return () => clearTimeout(t);
-  }, [info]);
-
   const counts = useMemo(() => {
     let low = 0;
     let out = 0;
@@ -953,16 +1116,80 @@ function StokPage() {
     return { all: rows.length, low, out };
   }, [rows, perWh]);
 
+  function locationLabel(productId: string): string {
+    const productLocations = locations.filter((location) => location.productId === productId);
+    if (whId) return productLocations.find((location) => location.warehouseId === whId)?.location ?? "Lokasi belum diatur";
+    if (!productLocations.length) return "Lokasi belum diatur";
+    const first = productLocations[0]!;
+    return `${first.warehouseCode} · ${first.location}${productLocations.length > 1 ? ` +${productLocations.length - 1} gudang` : ""}`;
+  }
+
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return rows.filter((r) => {
-      if (needle && !r.sku.toLowerCase().includes(needle) && !r.name.toLowerCase().includes(needle)) return false;
+      const locationMatch = locations.some((location) => location.productId === r.productId && (!whId || location.warehouseId === whId) && `${location.warehouseCode} ${location.location}`.toLowerCase().includes(needle));
+      if (needle && !r.sku.toLowerCase().includes(needle) && !r.name.toLowerCase().includes(needle) && !locationMatch) return false;
       if (status === "all") return true;
       return statusOf(r, perWh) === (status === "out" ? "out" : "low");
     });
-  }, [rows, q, status, perWh]);
+  }, [rows, q, status, perWh, whId, locations]);
 
-  async function openModal(kind: "adjust" | "transfer", row?: StockRow) {
+  function exportStockCsv() {
+    const selectedWarehouse = warehouses.find((warehouse) => warehouse.id === whId);
+    const warehouseLabel = selectedWarehouse ? `${selectedWarehouse.code} — ${selectedWarehouse.name}` : "Semua gudang";
+    const stamp = localDateKey(new Date());
+    downloadCsv(`stok-${stamp}.csv`, ["SKU", "Nama Produk", "Gudang", "Lokasi", "Stok", "Satuan", "Stok Minimum", "Status"], filtered.map((row) => [
+      row.sku,
+      row.name,
+      warehouseLabel,
+      locationLabel(row.productId),
+      row.qtyBase,
+      row.unit,
+      row.minStock,
+      STATUS_LABEL[statusOf(row, perWh)],
+    ]));
+    notifySuccess("CSV stok berhasil diekspor", `${filtered.length} produk`);
+  }
+
+  async function exportMovementsCsv() {
+    setExportingMovements(true);
+    setError("");
+    try {
+      const allMovements: Movement[] = [];
+      let offset = 0;
+      while (true) {
+        const params = new URLSearchParams({ limit: "300", offset: String(offset) });
+        if (movProduct) params.set("productId", movProduct.id);
+        if (movWh) params.set("warehouseId", movWh);
+        if (movType) params.set("type", movType);
+        const batch = await api<Movement[]>(`/stock/movements?${params.toString()}`);
+        allMovements.push(...batch);
+        offset += batch.length;
+        if (batch.length < 300) break;
+      }
+      const stamp = localDateKey(new Date());
+      downloadCsv(`mutasi-stok-${stamp}.csv`, ["Waktu", "SKU", "Nama Produk", "Gudang", "Jenis Mutasi", "Perubahan", "Satuan", "Catatan", "Referensi", "ID Referensi"], allMovements.map((movement) => [
+        new Date(movement.occurredAt).toLocaleString("id-ID"),
+        movement.sku,
+        movement.productName,
+        `${movement.warehouseCode} — ${movement.warehouseName}`,
+        MOVEMENT_LABELS[movement.movementType] ?? movement.movementType,
+        movement.qtyBase,
+        movement.baseUnit,
+        movement.note,
+        movement.refType ? (REF_LABELS[movement.refType] ?? movement.refType) : "",
+        movement.refId,
+      ]));
+      notifySuccess("CSV mutasi berhasil diekspor", `${allMovements.length} baris`);
+    } catch (err) {
+      setError((err as Error).message);
+      notifyError("Gagal mengekspor mutasi stok", err);
+    } finally {
+      setExportingMovements(false);
+    }
+  }
+
+  async function openModal(kind: "adjust" | "transfer", row?: StockRow, adjustMode?: StockAdjustMode) {
     setError("");
     let product: Product | null = null;
     if (row) {
@@ -970,6 +1197,7 @@ function StokPage() {
         product = await fetchProduct(row);
       } catch (err) {
         setError((err as Error).message);
+        notifyError("Gagal membuka aksi stok", err);
         return;
       }
       if (!product) {
@@ -977,7 +1205,7 @@ function StokPage() {
         return;
       }
     }
-    setModal({ kind, product });
+    setModal({ kind, product, ...(adjustMode ? { adjustMode } : {}) });
   }
 
   async function openCard(row: StockRow) {
@@ -992,14 +1220,17 @@ function StokPage() {
       setMovWh(whId);
       setMovLimit(80);
       setView("kartu");
+      notifySuccess("Kartu stok dibuka", row.sku);
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal membuka kartu stok", err);
     }
   }
 
   function done(msg: string) {
     setModal(null);
     setInfo(msg);
+    notifySuccess("Aksi stok berhasil", msg);
     setReloadKey((k) => k + 1);
   }
 
@@ -1012,8 +1243,11 @@ function StokPage() {
             <small className="muted">{perWh ? "Stok di gudang terpilih" : "Total stok semua gudang"}</small>
           </div>
           <div className="stk-head-actions">
-            <button type="button" className="pay" onClick={() => void openModal("adjust")}>
-              + Stok masuk / koreksi
+            <button type="button" className="pay" onClick={() => void openModal("adjust", undefined, "in")}>
+              + Stok masuk
+            </button>
+            <button type="button" onClick={() => void openModal("adjust", undefined, "correction")}>
+              Koreksi stok
             </button>
             <button type="button" onClick={() => void openModal("transfer")}>
               ⇄ Transfer
@@ -1026,26 +1260,22 @@ function StokPage() {
             {error}
           </div>
         )}
-        {info && (
-          <div className="stk-info" role="status">
-            {info}
-          </div>
-        )}
 
         <div className="stk-tabs" role="tablist">
           <button type="button" role="tab" aria-selected={view === "daftar"} className={view === "daftar" ? "on" : ""} onClick={() => setView("daftar")}>
             Daftar Stok
           </button>
           <button type="button" role="tab" aria-selected={view === "kartu"} className={view === "kartu" ? "on" : ""} onClick={() => setView("kartu")}>
-            Kartu Stok / Mutasi
+            Riwayat stok
           </button>
           <button type="button" role="tab" aria-selected={view === "opname"} className={view === "opname" ? "on" : ""} onClick={() => setView("opname")}>
-            Stok Opname
+            Hitung stok
           </button>
         </div>
 
         {view === "opname" && (
           <OpnamePanel
+            userId={userId}
             warehouses={activeWh}
             defaultWhId={(whId && activeWh.some((w) => w.id === whId) ? whId : defaultWh?.id) ?? ""}
             onSaved={() => setReloadKey((k) => k + 1)}
@@ -1072,11 +1302,14 @@ function StokPage() {
                   setQ(e.target.value);
                   setShown(100);
                 }}
-                placeholder="Filter SKU atau nama produk…"
+                placeholder="Cari SKU, nama, atau lokasi…"
                 aria-label="Filter produk"
               />
               <button type="button" onClick={() => setReloadKey((k) => k + 1)} disabled={loading}>
                 {loading ? "Memuat…" : "Muat ulang"}
+              </button>
+              <button type="button" onClick={exportStockCsv} disabled={loading || filtered.length === 0}>
+                Ekspor CSV
               </button>
             </div>
 
@@ -1112,6 +1345,7 @@ function StokPage() {
                     <button type="button" className="stk-name" onClick={() => void openCard(row)} title="Lihat kartu stok produk ini">
                       <b>{row.name}</b>
                       <small>{row.sku}</small>
+                      <small className="stk-location-label" title={locationLabel(row.productId)}>⌖ {locationLabel(row.productId)}</small>
                     </button>
                     <div className="stk-qty">
                       <b>
@@ -1131,12 +1365,17 @@ function StokPage() {
                       )}
                     </div>
                     <div className="stk-acts">
-                      <button type="button" onClick={() => void openModal("adjust", row)}>
+                      <button type="button" className="stk-row-primary" onClick={() => void openModal("adjust", row, "correction")} aria-label={`Koreksi stok ${row.name}`}>
                         Koreksi
                       </button>
-                      <button type="button" onClick={() => void openModal("transfer", row)}>
-                        Transfer
-                      </button>
+                      <details className="stk-more">
+                        <summary>Aksi lainnya</summary>
+                        <div className="stk-more-menu">
+                          <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setLocationTarget(row); }}>Atur lokasi</button>
+                          <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); void openModal("transfer", row); }}>Transfer</button>
+                          <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); void openCard(row); }}>Riwayat barang</button>
+                        </div>
+                      </details>
                     </div>
                   </div>
                 );
@@ -1200,6 +1439,9 @@ function StokPage() {
               <button type="button" onClick={() => setReloadKey((k) => k + 1)} disabled={movLoading}>
                 {movLoading ? "Memuat…" : "Muat ulang"}
               </button>
+              <button type="button" onClick={() => void exportMovementsCsv()} disabled={movLoading || exportingMovements || movements.length === 0}>
+                {exportingMovements ? "Mengekspor…" : "Ekspor CSV"}
+              </button>
             </div>
 
             <div className="stk-list">
@@ -1244,20 +1486,39 @@ function StokPage() {
 
       {modal?.kind === "adjust" && (
         <AdjustModal
+          userId={userId}
           product={modal.product}
+          initialMode={modal.adjustMode}
           warehouses={activeWh}
           defaultWhId={(whId && activeWh.some((w) => w.id === whId) ? whId : defaultWh?.id) ?? ""}
-          onClose={() => setModal(null)}
+          onClose={() => { clearSessionDraft(sessionDraftKey(userId, "stock-adjust")); setModal(null); }}
           onDone={done}
         />
       )}
       {modal?.kind === "transfer" && (
         <TransferModal
+          userId={userId}
           product={modal.product}
           warehouses={activeWh}
           defaultFromId={(whId && activeWh.some((w) => w.id === whId) ? whId : defaultWh?.id) ?? ""}
-          onClose={() => setModal(null)}
+          onClose={() => { clearSessionDraft(sessionDraftKey(userId, "stock-transfer")); setModal(null); }}
           onDone={done}
+        />
+      )}
+      {locationTarget && (
+        <LocationModal
+          product={locationTarget}
+          warehouses={activeWh}
+          defaultWhId={(whId && activeWh.some((warehouse) => warehouse.id === whId) ? whId : defaultWh?.id) ?? ""}
+          locations={locations}
+          onClose={() => setLocationTarget(null)}
+          onSaved={(saved, warehouseId) => {
+            setLocations((previous) => [
+              ...previous.filter((location) => location.productId !== locationTarget.productId || location.warehouseId !== warehouseId),
+              ...(saved ? [saved] : []),
+            ]);
+            setLocationTarget(null);
+          }}
         />
       )}
     </div>

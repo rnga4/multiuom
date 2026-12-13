@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
+import { notifyError, notifySuccess } from "./feedback";
 import { rupiah, tanggal } from "./lib";
 import { OverduePanel, SalesChart, TopProducts, type DailyPoint, type OverdueData, type TopProduct } from "./dashboard-charts";
 
@@ -83,15 +84,19 @@ export function OwnerDashboard() {
   const [loading, setLoading] = useState(true);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
-  const load = useCallback((silent = false) => {
+  const load = useCallback((silent = false, showFeedback = false) => {
     if (!silent) setLoading(true);
     setError("");
     api<DashboardSummary>("/dashboard/summary")
       .then((d) => {
         setData(d);
         setUpdatedAt(new Date());
+        if (showFeedback) notifySuccess("Dashboard diperbarui");
       })
-      .catch((err) => setError((err as Error).message))
+      .catch((err) => {
+        setError((err as Error).message);
+        if (showFeedback) notifyError("Gagal memuat dashboard", err);
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -116,7 +121,7 @@ export function OwnerDashboard() {
               Diperbarui {updatedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}
             </small>
           )}
-          <button type="button" onClick={() => load()} disabled={loading}>
+          <button type="button" onClick={() => load(false, true)} disabled={loading}>
             {loading ? "Memuat…" : "Muat Ulang"}
           </button>
         </div>

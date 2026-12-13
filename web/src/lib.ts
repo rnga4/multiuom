@@ -29,6 +29,7 @@ export interface Customer {
   creditLimit: string;
   paymentTermDays: number;
   tier: string | null;
+  isActive?: boolean;
 }
 export interface Tier {
   code: string;
@@ -73,6 +74,15 @@ export interface StockRow {
   unit: string;
   minStock: string;
   bigUnits: { unit: string; conversion: string }[];
+}
+export interface StockLocation {
+  productId: string;
+  warehouseId: string;
+  sku: string;
+  productName: string;
+  warehouseCode: string;
+  warehouseName: string;
+  location: string;
 }
 export interface Supplier {
   id: string;

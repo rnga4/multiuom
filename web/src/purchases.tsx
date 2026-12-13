@@ -1,5 +1,8 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { notifyError, notifySuccess } from "./feedback";
+import { ReasonDialog } from "./confirm-dialog";
+import { clearSessionDraft, readSessionDraft, saveSessionDraft, sessionDraftKey } from "./session-draft";
 import { rupiah, type Me, type Product, type ProductUnit, type PurchaseRow, type Supplier } from "./lib";
 
 interface Warehouse { id: string; code: string; name: string; isDefault: boolean; isActive: boolean }
@@ -11,29 +14,59 @@ interface Line {
   cost: string;
 }
 
+interface PurchaseDraft {
+  warehouseId: string; supplierId: string; newSupplier: string; dueDate: string; note: string;
+  payAmount: string; method: string; cart: Line[]; productId: string; unitId: string; qty: string; cost: string;
+  purchaseId: string | null;
+}
+
 /** Catat pembelian (barang sudah diterima) + bayar hutang. */
 export function Pembelian({ me }: { me: Me }) {
+  const draftKey = sessionDraftKey(me.id, "purchase");
+  const [draft] = useState(() => readSessionDraft<PurchaseDraft>(draftKey, {
+    warehouseId: "", supplierId: "", newSupplier: "", dueDate: "", note: "", payAmount: "", method: "cash",
+    cart: [], productId: "", unitId: "", qty: "1", cost: "", purchaseId: null,
+  }));
   const [products, setProducts] = useState<Product[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [warehouseId, setWarehouseId] = useState("");
+  const [warehouseId, setWarehouseId] = useState(draft.warehouseId);
   const [rows, setRows] = useState<PurchaseRow[]>([]);
-  const [supplierId, setSupplierId] = useState("");
-  const [newSupplier, setNewSupplier] = useState("");
-  const [dueDate, setDueDate] = useState("");
-  const [note, setNote] = useState("");
-  const [payAmount, setPayAmount] = useState("");
-  const [method, setMethod] = useState("cash");
-  const [cart, setCart] = useState<Line[]>([]);
-  const [productId, setProductId] = useState("");
-  const [unitId, setUnitId] = useState("");
-  const [qty, setQty] = useState("1");
-  const [cost, setCost] = useState("");
+  const [supplierId, setSupplierId] = useState(draft.supplierId);
+  const [newSupplier, setNewSupplier] = useState(draft.newSupplier);
+  const [dueDate, setDueDate] = useState(draft.dueDate);
+  const [note, setNote] = useState(draft.note);
+  const [payAmount, setPayAmount] = useState(draft.payAmount);
+  const [method, setMethod] = useState(draft.method);
+  const [cart, setCart] = useState<Line[]>(draft.cart);
+  const [productId, setProductId] = useState(draft.productId);
+  const [unitId, setUnitId] = useState(draft.unitId);
+  const [qty, setQty] = useState(draft.qty);
+  const [cost, setCost] = useState(draft.cost);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [voidTarget, setVoidTarget] = useState<PurchaseRow | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [voidBusy, setVoidBusy] = useState(false);
   const payIds = useRef<Record<string, string>>({});
-  const purchaseId = useRef<string | null>(null); // dipakai ulang kalau simpan gagal, jadi tidak dobel
+  const purchaseId = useRef<string | null>(draft.purchaseId); // dipakai ulang kalau simpan gagal, jadi tidak dobel
+  const clearDraftAfterSuccess = useRef(false);
+
+  function persistDraft() {
+    saveSessionDraft<PurchaseDraft>(draftKey, { warehouseId, supplierId, newSupplier, dueDate, note, payAmount, method, cart, productId, unitId, qty, cost, purchaseId: purchaseId.current });
+  }
+
+  useEffect(() => {
+    if (clearDraftAfterSuccess.current) {
+      clearDraftAfterSuccess.current = false;
+      clearSessionDraft(draftKey);
+      return;
+    }
+    const hasDraft = cart.length > 0 || !!supplierId || !!newSupplier.trim() || !!dueDate || !!note.trim() || !!payAmount || !!productId || !!unitId || !!cost;
+    if (!hasDraft) clearSessionDraft(draftKey);
+    else persistDraft();
+  }, [draftKey, warehouseId, supplierId, newSupplier, dueDate, note, payAmount, method, cart, productId, unitId, qty, cost]);
 
   function load() {
     Promise.all([
@@ -70,6 +103,7 @@ export function Pembelian({ me }: { me: Me }) {
     const u = product?.units.find((x) => x.id === unitId);
     if (!u || !product) return;
     setCart((c) => [...c, { unit: u, name: product.name, qty, cost }]);
+    notifySuccess("Item pembelian ditambahkan", `${product.name} · ${qty} ${u.unit}`);
     setQty("1");
   }
 
@@ -81,8 +115,10 @@ export function Pembelian({ me }: { me: Me }) {
       setNewSupplier("");
       load();
       setSupplierId(s.id);
+      notifySuccess("Supplier berhasil ditambahkan", newSupplier.trim());
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menambahkan supplier", err);
     }
   }
 
@@ -93,6 +129,7 @@ export function Pembelian({ me }: { me: Me }) {
     setBusy(true);
     try {
       purchaseId.current ??= crypto.randomUUID();
+      persistDraft();
       const res = await api<{ poNo: string; total: string; outstanding: string }>("/purchases", {
         method: "POST",
         body: JSON.stringify({
@@ -106,7 +143,10 @@ export function Pembelian({ me }: { me: Me }) {
         }),
       });
       purchaseId.current = null;
+      clearDraftAfterSuccess.current = true;
+      clearSessionDraft(draftKey);
       setInfo(`Tersimpan ${res.poNo} · total ${rupiah(res.total)} · sisa hutang ${rupiah(res.outstanding)}`);
+      notifySuccess("Pembelian berhasil disimpan", `${res.poNo} · ${rupiah(res.total)}`);
       setCart([]);
       setNote("");
       setDueDate("");
@@ -114,22 +154,30 @@ export function Pembelian({ me }: { me: Me }) {
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menyimpan pembelian", err);
     } finally {
       setBusy(false);
     }
   }
 
   async function voidPurchase(row: PurchaseRow) {
-    const reason = window.prompt(`Batalkan ${row.poNo}? Stok dikembalikan. Tulis alasannya:`);
-    if (!reason) return;
+    const reason = voidReason.trim();
+    if (!reason || !voidTarget) return;
     setError("");
     setInfo("");
+    setVoidBusy(true);
     try {
-      await api(`/purchases/${row.id}/void`, { method: "POST", body: JSON.stringify({ reason }) });
+      await api(`/purchases/${voidTarget.id}/void`, { method: "POST", body: JSON.stringify({ reason }) });
       setInfo(`${row.poNo} dibatalkan, stok dikembalikan.`);
+      notifySuccess("Pembelian dibatalkan", `${row.poNo} · stok dikembalikan`);
+      setVoidTarget(null);
+      setVoidReason("");
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal membatalkan pembelian", err);
+    } finally {
+      setVoidBusy(false);
     }
   }
 
@@ -144,9 +192,11 @@ export function Pembelian({ me }: { me: Me }) {
       });
       delete payIds.current[row.id];
       setInfo(`Bayar ${rupiah(amount)} untuk ${row.poNo} tersimpan.`);
+      notifySuccess("Pembayaran hutang tersimpan", `${row.poNo} · ${rupiah(amount)}`);
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Pembayaran hutang gagal", err);
     }
   }
 
@@ -155,7 +205,7 @@ export function Pembelian({ me }: { me: Me }) {
       <section className="left">
         <h3>Pembelian terakhir</h3>
         {error && <div className="error">{error}</div>}
-        {info && <p className="muted">{info}</p>}
+        {voidTarget && <ReasonDialog title={`Batalkan ${voidTarget.poNo}?`} description="Stok pembelian akan dikembalikan dan pembatalan dicatat." value={voidReason} onChange={setVoidReason} onCancel={() => setVoidTarget(null)} onConfirm={() => void voidPurchase(voidTarget)} busy={voidBusy} />}
         {!rows.length && <p className="muted">Belum ada pembelian.</p>}
         {rows.map((r) => (
           <div className="piutang" key={r.id}>
@@ -167,7 +217,7 @@ export function Pembelian({ me }: { me: Me }) {
                 {r.dueDate && <> · tempo {r.dueDate}</>}
               </div>
               {(me.role === "owner" || me.role === "admin") && (
-                <button className="link" onClick={() => voidPurchase(r)}>
+                <button className="link" onClick={() => { setVoidReason(""); setVoidTarget(r); }}>
                   Batalkan
                 </button>
               )}
@@ -256,7 +306,10 @@ export function Pembelian({ me }: { me: Me }) {
                 {l.qty} × {rupiah(l.cost)}
               </span>
               <span className="num">{rupiah(Number(l.qty) * Number(l.cost))}</span>
-              <button type="button" onClick={() => setCart((c) => c.filter((_, j) => j !== i))}>
+              <button type="button" onClick={() => {
+                setCart((c) => c.filter((_, j) => j !== i));
+                notifySuccess(`${l.name} dihapus dari pembelian`);
+              }}>
                 ×
               </button>
             </div>
