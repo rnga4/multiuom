@@ -18,7 +18,8 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
     npm run typecheck -w app
     npm test -w app                               # uang + alur jual/void (butuh DB dev nyala)
     npm test -w shared
-    PW=... npm run create-user -w app -- demo <email> "<nama>"   # owner
+    PW=... npm run create-user -w app -- demo <email> "<nama>"   # owner tambahan
+    PW=... ./scripts/create-tenant.sh <slug> "<nama toko>" <email> "<nama owner>"  # toko baru + owner
     ./scripts/backup.sh                           # pg_dump -> backups/ (cron 03:30, simpan 14)
 
 ## Aturan wajib
@@ -36,7 +37,8 @@ Selesai: schema + hardening, login, produk, shared, penjualan + void, stok masuk
 pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /products/:id/prices),
 riwayat transaksi + cari nota (GET /sales), UI kasir (web/: kasir, riwayat+void+cetak, piutang+cicilan,
 pembelian+hutang, stok), pembelian supplier (POST /purchases + stok masuk + harga pokok terakhir,
-/suppliers, /payables, cicilan hutang, void pembelian), Dockerfile app, backup harian (cron 03:30, simpan 14 file)
-Belum: PWA offline (Dexie), onboarding toko baru (belum ada endpoint/script buat tenant)
+/suppliers, /payables, cicilan hutang, void pembelian), Dockerfile app, backup harian (cron 03:30, simpan 14 file),
+buat toko baru + owner via scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API)
+Belum: PWA offline (Dexie)
 Logout mencabut refresh token (users.token_version, db/init/005); access token mati sendiri <= 15 menit
 db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run)
