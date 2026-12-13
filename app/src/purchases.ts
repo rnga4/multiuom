@@ -36,6 +36,7 @@ const payBody = z.object({
   method: z.enum(["cash", "transfer", "qris", "other"]),
   note: z.string().trim().max(200).optional(),
 });
+const voidBody = z.object({ reason: z.string().trim().max(200).optional() });
 
 const ownerOnly = (role: string) => role === "owner" || role === "admin";
 
@@ -85,7 +86,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
       const existing = await trx.selectFrom("purchases").select(["id", "po_no", "total"]).where("id", "=", b.id).executeTakeFirst();
       if (existing) {
         const { rows } = await sql<{ paid: string }>`
-          select coalesce(sum(amount), 0)::numeric(18,2)::text as paid from purchase_payments where purchase_id = ${b.id}`.execute(trx);
+          select coalesce(sum(amount), 0)::numeric(18,2)::text as paid from purchase_payments where purchase_id = ${b.id} and voided_at is null`.execute(trx);
         return { duplicate: true, id: existing.id, poNo: existing.po_no, total: existing.total, outstanding: money(cents(existing.total) - cents(rows[0]?.paid ?? "0")) };
       }
 
@@ -223,7 +224,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
                s.name as supplier, pu.note
         from purchases pu
         join suppliers s on s.id = pu.supplier_id
-        left join (select purchase_id, sum(amount) as paid from purchase_payments group by purchase_id) p on p.purchase_id = pu.id
+        left join (select purchase_id, sum(amount) as paid from purchase_payments where voided_at is null group by purchase_id) p on p.purchase_id = pu.id
         where pu.status = 'received' and (${q} = '' or pu.po_no ilike ${like} or s.name ilike ${like})
         order by pu.order_date desc, pu.created_at desc
         limit ${limit}`.execute(trx);
@@ -267,7 +268,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
         .execute();
       const payments = await trx
         .selectFrom("purchase_payments")
-        .select(["amount", "method", "paid_at as paidAt", "note"])
+        .select(["amount", "method", "paid_at as paidAt", "note", "voided_at as voidedAt"])
         .where("purchase_id", "=", p.data.id)
         .execute();
       return { ...header, items, payments };
@@ -296,12 +297,12 @@ export async function purchaseRoutes(app: FastifyInstance) {
       const dup = await trx.selectFrom("purchase_payments").select("id").where("id", "=", b.id).executeTakeFirst();
       if (dup) {
         const { rows } = await sql<{ paid: string }>`
-          select coalesce(sum(amount), 0)::numeric(18,2)::text as paid from purchase_payments where purchase_id = ${purchaseId}`.execute(trx);
+          select coalesce(sum(amount), 0)::numeric(18,2)::text as paid from purchase_payments where purchase_id = ${purchaseId} and voided_at is null`.execute(trx);
         return { duplicate: true, id: dup.id, outstanding: money(cents(purchase.total) - cents(rows[0]?.paid ?? "0")) };
       }
 
       const { rows } = await sql<{ paid: string }>`
-        select coalesce(sum(amount), 0)::numeric(18,2)::text as paid from purchase_payments where purchase_id = ${purchaseId}`.execute(trx);
+        select coalesce(sum(amount), 0)::numeric(18,2)::text as paid from purchase_payments where purchase_id = ${purchaseId} and voided_at is null`.execute(trx);
       const owed = cents(purchase.total) - cents(rows[0]?.paid ?? "0");
       const amount = cents(b.amount);
       if (owed <= 0n) fail(409, "hutang sudah lunas");
@@ -315,6 +316,49 @@ export async function purchaseRoutes(app: FastifyInstance) {
     });
 
     return reply.code(result.duplicate ? 200 : 201).send(result);
+  });
+
+  // Void pembelian: stok dikembalikan lewat movement kebalikan, pembayaran dicabut.
+  // Harga pokok produk tidak dikembalikan ke harga beli sebelumnya; koreksi lewat pembelian baru.
+  app.post("/purchases/:id/void", async (req, reply) => {
+    if (!ownerOnly(req.user.role)) return reply.code(403).send({ error: "forbidden" });
+    const p = idParams.safeParse(req.params);
+    if (!p.success) return reply.code(400).send({ error: "id tidak valid" });
+    const b = voidBody.safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: "input tidak valid" });
+    const { tid: tenant_id, sub: userId } = req.user;
+    const { id } = p.data;
+
+    await withTenant(tenant_id, async (trx) => {
+      const purchase = await trx.selectFrom("purchases").select("status").where("id", "=", id).forUpdate().executeTakeFirst();
+      if (!purchase) fail(404, "pembelian tidak ada");
+      if (purchase.status !== "received") fail(409, "pembelian sudah dibatalkan");
+
+      await trx.updateTable("purchases").set({ status: "cancelled" }).where("id", "=", id).execute();
+      await trx
+        .updateTable("purchase_payments")
+        .set({ voided_at: new Date() })
+        .where("purchase_id", "=", id)
+        .where("voided_at", "is", null)
+        .execute();
+      // riwayat stok tidak dihapus: tulis kebalikannya
+      await sql`
+        insert into stock_movements (tenant_id, warehouse_id, product_id, quantity_base, movement_type, ref_type, ref_id, unit_cost, created_by)
+        select tenant_id, warehouse_id, product_id, -quantity_base, 'void_reversal', ref_type, ref_id, unit_cost, ${userId}
+        from stock_movements where ref_type = 'purchase' and ref_id = ${id} and movement_type = 'purchase_in'`.execute(trx);
+      await trx
+        .insertInto("audit_logs")
+        .values({
+          tenant_id,
+          user_id: userId,
+          action: "purchase.void",
+          entity: "purchases",
+          entity_id: id,
+          new_data: b.data.reason ? JSON.stringify({ reason: b.data.reason }) : null,
+        })
+        .execute();
+    });
+    return { ok: true };
   });
 
   app.get("/payables", async (req) =>

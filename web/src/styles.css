@@ -442,3 +442,12 @@ main.single {
   font-size: 1.1rem;
   line-height: 1;
 }
+button.link {
+  border: 0;
+  background: none;
+  color: #a32020;
+  padding: 0.2rem 0;
+  font-size: 0.85rem;
+  text-decoration: underline;
+  width: auto;
+}

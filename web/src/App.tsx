@@ -105,7 +105,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
       {tab === "kasir" && <Kasir />}
       {tab === "riwayat" && <Riwayat me={me} />}
       {tab === "piutang" && <Piutang />}
-      {tab === "pembelian" && <Pembelian />}
+      {tab === "pembelian" && <Pembelian me={me} />}
       {tab === "stok" && <Stok me={me} />}
     </div>
   );

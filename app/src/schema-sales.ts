@@ -111,5 +111,6 @@ export interface SalesTables {
     method: "cash" | "transfer" | "qris" | "other";
     paid_at: ColumnType<Date, Date | undefined, Date>;
     note: string | null;
+    voided_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   };
 }

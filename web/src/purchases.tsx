@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { rupiah, type Product, type ProductUnit, type PurchaseRow, type Supplier } from "./lib";
+import { rupiah, type Me, type Product, type ProductUnit, type PurchaseRow, type Supplier } from "./lib";
 
 interface Line {
   unit: ProductUnit;
@@ -10,7 +10,7 @@ interface Line {
 }
 
 /** Catat pembelian (barang sudah diterima) + bayar hutang. */
-export function Pembelian() {
+export function Pembelian({ me }: { me: Me }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [rows, setRows] = useState<PurchaseRow[]>([]);
@@ -105,6 +105,20 @@ export function Pembelian() {
     }
   }
 
+  async function voidPurchase(row: PurchaseRow) {
+    const reason = window.prompt(`Batalkan ${row.poNo}? Stok dikembalikan. Tulis alasannya:`);
+    if (!reason) return;
+    setError("");
+    setInfo("");
+    try {
+      await api(`/purchases/${row.id}/void`, { method: "POST", body: JSON.stringify({ reason }) });
+      setInfo(`${row.poNo} dibatalkan, stok dikembalikan.`);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
   async function pay(row: PurchaseRow, amount: string, methodPay: string) {
     setError("");
     setInfo("");
@@ -138,6 +152,11 @@ export function Pembelian() {
                 {Number(r.outstanding) > 0 ? ` · sisa ${rupiah(r.outstanding)}` : " · lunas"}
                 {r.dueDate && <> · tempo {r.dueDate}</>}
               </div>
+              {(me.role === "owner" || me.role === "admin") && (
+                <button className="link" onClick={() => voidPurchase(r)}>
+                  Batalkan
+                </button>
+              )}
             </div>
             {Number(r.outstanding) > 0 ? <PayInline outstanding={r.outstanding} onPay={pay} row={r} /> : <span className="muted">—</span>}
           </div>

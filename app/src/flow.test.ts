@@ -35,9 +35,13 @@ async function harness(t: TestContext, role: "owner" | "cashier" = "owner") {
   const ownerToken = app.jwt.sign({ sub: owner.id, tid, role: "owner", typ: "access", ver: 1 });
   const asOwner = (method: "GET" | "POST", url: string) =>
     app.inject({ method, url, headers: { authorization: `Bearer ${ownerToken}` } });
+  const cashierToken = app.jwt.sign({ sub: owner.id, tid, role: "cashier", typ: "access", ver: 1 });
+  const asCashier = (method: "GET" | "POST", url: string) =>
+    app.inject({ method, url, headers: { authorization: `Bearer ${cashierToken}` } });
   return {
     call,
     asOwner,
+    asCashier,
     async semen() {
       const products = (await call("GET", "/products?q=SMN-001")).json();
       const p = products.find((x: { sku: string }) => x.sku === "SMN-001");
@@ -161,7 +165,7 @@ test("kasir tidak bisa memilih tingkat harga sendiri", async (t) => {
 });
 
 test("pembelian: stok masuk, harga pokok, hutang, cicilan", async (t) => {
-  const { call, stock } = await harness(t);
+  const { call, asOwner, asCashier, stock } = await harness(t);
 
   const find = async () =>
     (await call("GET", "/products?q=TEST-PO")).json().find((p: { sku: string }) => p.sku === "TEST-PO");
@@ -225,4 +229,17 @@ test("pembelian: stok masuk, harga pokok, hutang, cicilan", async (t) => {
   const detail = (await call("GET", `/purchases/${po.id}`)).json();
   assert.equal(detail.items[0].unit, "kg");
   assert.equal(detail.payments.length, 2);
+
+  const kasir = await asCashier("POST", `/purchases/${po.id}/void`);
+  assert.equal(kasir.statusCode, 403, "kasir tidak boleh void pembelian");
+
+  const voided = await asOwner("POST", `/purchases/${po.id}/void`);
+  assert.equal(voided.statusCode, 200, voided.body);
+  assert.equal(await stock("TEST-PO"), before, "void pembelian harus mengembalikan stok");
+  const payables3 = (await call("GET", "/payables")).json();
+  assert.equal(payables3.find((r: { purchaseId: string }) => r.purchaseId === po.id), undefined);
+  const again = await asOwner("POST", `/purchases/${po.id}/void`);
+  assert.equal(again.statusCode, 409, "void dua kali harus ditolak");
+  const voidedDetail = (await call("GET", `/purchases/${po.id}`)).json();
+  assert.equal(voidedDetail.status, "cancelled");
 });
