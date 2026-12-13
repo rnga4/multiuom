@@ -904,3 +904,13 @@ button.pill.on {
   color: var(--muted);
   margin-top: 0.1rem;
 }
+
+.pname.clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.product.open {
+  background: var(--surface);
+  border-color: var(--accent, #2563eb);
+}

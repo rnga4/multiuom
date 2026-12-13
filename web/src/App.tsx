@@ -338,6 +338,7 @@ function Kasir() {
 
   const [copiedReceipt, setCopiedReceipt] = useState(false);
   const [showAllProducts, setShowAllProducts] = useState(false);
+  const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
   const grand = Number(totals?.total ?? 0);
   const paid = payment === "" ? grand : Number(payment);
 
@@ -387,26 +388,50 @@ function Kasir() {
             </div>
           )}
           <div className="products">
-            {(q.trim() || showAllProducts ? products : products.slice(0, 12)).map((p) => (
-              <div className="product" key={p.id}>
-                <div className="pname">
-                  <b>{p.name}</b>
-                  <small>
-                    {p.sku} · dasar {p.baseUnit} · stok {stockByProduct[p.id] ?? 0} {p.baseUnit}
-                  </small>
+            {(q.trim() || showAllProducts ? products : products.slice(0, 12)).map((p) => {
+              const open = expandedProductId === p.id;
+              return (
+                <div className={open ? "product open" : "product"} key={p.id}>
+                  <div
+                    className="pname clickable"
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={open}
+                    onClick={() => setExpandedProductId((cur) => (cur === p.id ? null : p.id))}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setExpandedProductId((cur) => (cur === p.id ? null : p.id));
+                      }
+                    }}
+                  >
+                    <b>{p.name}</b>
+                    <small>
+                      {p.sku} · dasar {p.baseUnit} · stok {stockByProduct[p.id] ?? 0} {p.baseUnit} · {open ? "tutup" : `${p.units.length} satuan`}
+                    </small>
+                  </div>
+                  {open && (
+                    <div className="units">
+                      {p.units.map((u) => {
+                        const price = priceAt(u, "1", tier);
+                        return (
+                          <button
+                            key={u.id}
+                            disabled={!price}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              add(p, u);
+                            }}
+                          >
+                            + {u.unit} <span>{price ? rupiah(price) : "harga belum di-set"}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <div className="units">
-                  {p.units.map((u) => {
-                    const price = priceAt(u, "1", tier);
-                    return (
-                      <button key={u.id} disabled={!price} onClick={() => add(p, u)}>
-                        + {u.unit} <span>{price ? rupiah(price) : "harga belum di-set"}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
+              );
+            })}
             {!products.length && <p className="muted">Produk tidak ditemukan.</p>}
           </div>
         </section>
