@@ -490,3 +490,124 @@ button.pill.on {
     justify-content: center;
   }
 }
+
+.cartline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px auto 44px;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
+
+.cartline > div {
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.cartline > div > small {
+  color: var(--muted);
+}
+
+.cartline > input[type="number"] {
+  padding: 0.4rem 0.5rem;
+  text-align: right;
+}
+
+.cartline > span {
+  font-size: 0.88rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cartline > button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.1rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.35rem;
+  position: relative;
+}
+
+.field > label {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.65rem;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+
+.chip > button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  line-height: 1;
+}
+
+.dropdown {
+  display: grid;
+  gap: 0.25rem;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0.3rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.dropdown > button {
+  min-height: 44px;
+  text-align: left;
+  border: none;
+  background: transparent;
+}
+
+.dropdown > button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
+@media (max-width: 900px) {
+  .cartline {
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+
+  .cartline > div {
+    grid-column: 1 / -1;
+  }
+
+  .cartline > input[type="number"] {
+    grid-column: 1 / 2;
+    text-align: left;
+  }
+
+  .cartline > button {
+    grid-column: 2 / 3;
+  }
+
+  .cartline > span {
+    grid-column: 1 / -1;
+    text-align: right;
+  }
+}
