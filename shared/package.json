@@ -1,0 +1,10 @@
+{
+  "name": "@multi-uom/shared",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "tsx --test src/index.test.ts",
+    "typecheck": "tsc --noEmit -p ."
+  }
+}

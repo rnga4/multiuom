@@ -1,1 +1,1 @@
-{ "name": "multi-uom", "private": true, "type": "module", "workspaces": ["app"] }
+{ "name": "multi-uom", "private": true, "type": "module", "workspaces": ["app", "shared"] }
