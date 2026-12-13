@@ -86,22 +86,44 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             ["master", "Master"],
           ];
   const [tab, setTab] = useState<Tab>(tabs[0]![0]);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   return (
     <div className="app">
       <header>
-        <strong>{tabs.find(([id]) => id === tab)?.[1] ?? "Kasir"}</strong>
-        <nav>
+        <div className="header-brand">
+          <button
+            type="button"
+            className="menu-toggle"
+            aria-label="Buka menu navigasi"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((o) => !o)}
+          >
+            {menuOpen ? "✕" : "☰"}
+          </button>
+          <strong>{tabs.find(([id]) => id === tab)?.[1] ?? "Kasir"}</strong>
+        </div>
+        <nav className={menuOpen ? "nav-pills open" : "nav-pills"} aria-label="Navigasi utama">
           {tabs.map(([id, label]) => (
-            <button key={id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+            <button
+              type="button"
+              key={id}
+              className={tab === id ? "pill on" : "pill"}
+              onClick={() => {
+                setTab(id);
+                setMenuOpen(false);
+              }}
+            >
               {label}
             </button>
           ))}
         </nav>
-        <span>
-          {me.name} · {me.role}
-        </span>
-        <button onClick={onLogout}>Keluar</button>
+        <div className="header-meta">
+          <span>
+            {me.name} · {me.role}
+          </span>
+          <button type="button" onClick={onLogout}>Keluar</button>
+        </div>
       </header>
       {tab === "kasir" && <Kasir />}
       {tab === "riwayat" && <Riwayat me={me} />}
