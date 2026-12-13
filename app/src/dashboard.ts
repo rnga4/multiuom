@@ -34,17 +34,19 @@ export async function dashboardRoutes(app: FastifyInstance) {
       }>`
         with sales_summary as (
           select
-            coalesce(sum(total) filter (where status = 'completed' and (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date), 0)::text as today_total,
-            count(*) filter (where status = 'completed' and (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date)::text as today_count,
-            coalesce(sum(total) filter (where status = 'completed' and sold_at >= now() - interval '30 days'), 0)::text as month_total,
-            count(*) filter (where status = 'completed' and sold_at >= now() - interval '30 days')::text as month_count
+            coalesce(sum(total) filter (where (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date), 0)::text as today_total,
+            count(*) filter (where (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date)::text as today_count,
+            coalesce(sum(total), 0)::text as month_total,
+            count(*)::text as month_count
           from sales
+          where status = 'completed' and sold_at >= now() - interval '30 days'
         ),
         purchase_summary as (
           select
-            coalesce(sum(total) filter (where status = 'received' and order_date >= (now() at time zone 'Asia/Jakarta')::date - interval '30 days'), 0)::text as month_total,
-            count(*) filter (where status = 'received' and order_date >= (now() at time zone 'Asia/Jakarta')::date - interval '30 days')::text as month_count
+            coalesce(sum(total), 0)::text as month_total,
+            count(*)::text as month_count
           from purchases
+          where status = 'received' and order_date >= (now() at time zone 'Asia/Jakarta')::date - interval '30 days'
         ),
         receivables as materialized (select due_date, outstanding from v_receivables),
         payables as materialized (select due_date, outstanding from v_payables),
