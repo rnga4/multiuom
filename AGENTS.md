@@ -39,7 +39,8 @@ riwayat transaksi + cari nota (GET /sales), UI kasir (Top 10 terlaris, expand sa
 salin & cetak struk), penyempurnaan UI riwayat + piutang + stok, pembelian supplier (POST /purchases +
 stok masuk + harga pokok terakhir, /suppliers, /payables, cicilan hutang, void pembelian),
 multi-warehouse (GET/POST /warehouses, PATCH /warehouses/:id/default, POST /stock/transfers,
-filter gudang di GET /stock & penyesuaian stok, UI filter gudang, transfer antar-gudang, & tab Master Gudang),
+filter gudang di GET /stock & penyesuaian stok, UI filter gudang, transfer antar-gudang, tab Master Gudang,
+sinkronisasi klik baris ke kedua form, konversi satuan di tabel stok, toggle +/- penyesuaian, & cek sisa stok gudang asal),
 Dockerfile app, backup harian (cron 03:30, simpan 14 file), buat toko baru + owner via
 scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API).
 Belum: pemilihan gudang di form penjualan/pembelian UI, PWA offline (Dexie).

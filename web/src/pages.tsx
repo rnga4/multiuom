@@ -250,6 +250,18 @@ function PayRow({ r, onPay }: { r: Receivable; onPay: (r: Receivable, amount: st
 // ---------- Stok: lihat + stok masuk/penyesuaian ----------
 type Warehouse = { id: string; code: string; name: string; address: string | null; isDefault: boolean; isActive: boolean };
 
+function formatConvertedQty(qtyBaseStr: string, product?: Product): string | null {
+  if (!product) return null;
+  const qtyBase = Number(qtyBaseStr);
+  if (!Number.isFinite(qtyBase) || qtyBase <= 0) return null;
+  const altUnit = product.units.find((u) => u.unit !== product.baseUnit && Number(u.conversion) > 1);
+  if (!altUnit) return null;
+  const factor = Number(altUnit.conversion);
+  if (!Number.isFinite(factor) || factor <= 0) return null;
+  const converted = qtyBase / factor;
+  return `${converted.toLocaleString("id-ID", { maximumFractionDigits: 2 })} ${altUnit.unit}`;
+}
+
 export function Stok({ me }: { me: Me }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
@@ -260,6 +272,7 @@ export function Stok({ me }: { me: Me }) {
   const [unitId, setUnitId] = useState("");
   const [qty, setQty] = useState("");
   const [type, setType] = useState<"opening" | "adjustment">("adjustment");
+  const [adjDirection, setAdjDirection] = useState<"in" | "out">("in");
   const [note, setNote] = useState("");
   const [fromWh, setFromWh] = useState("");
   const [toWh, setToWh] = useState("");
@@ -303,6 +316,28 @@ export function Stok({ me }: { me: Me }) {
 
   const product = products.find((p) => p.id === productId);
   const stokProduk = stock.find((s) => s.sku === product?.sku);
+  const [sourceStock, setSourceStock] = useState<StockRow[]>([]);
+
+  useEffect(() => {
+    if (!fromWh) {
+      setSourceStock([]);
+      return;
+    }
+    if (fromWh === warehouseId) {
+      setSourceStock(stock);
+      return;
+    }
+    api<StockRow[]>(`/stock?warehouseId=${encodeURIComponent(fromWh)}`)
+      .then(setSourceStock)
+      .catch(() => setSourceStock([]));
+  }, [fromWh, warehouseId, stock]);
+
+  const tfProduct = products.find((p) => p.id === tfProductId);
+  const fromWhRow = tfProduct ? sourceStock.find((r) => r.sku === tfProduct.sku) : undefined;
+  const fromWhAvailableBase = Number(fromWhRow?.qtyBase ?? 0);
+  const tfSelectedUnit = tfProduct?.units.find((u) => u.id === tfUnitId);
+  const tfRequestedBase = Number(tfQty || 0) * Number(tfSelectedUnit?.conversion ?? 1);
+  const isOverStock = Boolean(fromWh && tfProductId && tfRequestedBase > fromWhAvailableBase);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -310,11 +345,13 @@ export function Stok({ me }: { me: Me }) {
     setInfo("");
     setBusy(true);
     try {
+      const rawQty = Math.abs(Number(qty));
+      const signedQty = type === "opening" ? rawQty : adjDirection === "out" ? -rawQty : rawQty;
       const res = await api<{ stockAfter: string }>("/stock/adjustments", {
         method: "POST",
         body: JSON.stringify({
           productUnitId: unitId,
-          qty: Number(qty),
+          qty: signedQty,
           type,
           note,
           ...(warehouseId ? { warehouseId } : {}),
@@ -377,8 +414,11 @@ export function Stok({ me }: { me: Me }) {
                   onClick={() => {
                     const matched = products.find((p) => p.sku === row.sku);
                     if (matched) {
+                      const defUnitId = matched.units.find((u) => u.unit === matched.baseUnit)?.id ?? matched.units[0]?.id ?? "";
                       setProductId(matched.id);
-                      setUnitId(matched.units.find((u) => u.unit === matched.baseUnit)?.id ?? matched.units[0]?.id ?? "");
+                      setUnitId(defUnitId);
+                      setTfProductId(matched.id);
+                      setTfUnitId(defUnitId);
                     }
                   }}
                 >
@@ -386,6 +426,10 @@ export function Stok({ me }: { me: Me }) {
                   <td>{row.name}</td>
                   <td className="num">
                     {Number(row.qtyBase).toLocaleString("id-ID", { maximumFractionDigits: 4 })} {row.unit}
+                    {(() => {
+                      const converted = formatConvertedQty(row.qtyBase, products.find((p) => p.sku === row.sku));
+                      return converted ? <div className="muted" style={{ fontSize: "0.85em" }}>≈ {converted}</div> : null;
+                    })()}
                   </td>
                 </tr>
               ))}
@@ -438,9 +482,34 @@ export function Stok({ me }: { me: Me }) {
               <option value="opening">Stok awal (hanya +)</option>
             </select>
           </label>
+          {type === "adjustment" && (
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className={adjDirection === "in" ? "on" : ""}
+                onClick={() => setAdjDirection("in")}
+              >
+                + Stok Masuk
+              </button>
+              <button
+                type="button"
+                className={adjDirection === "out" ? "on" : ""}
+                onClick={() => setAdjDirection("out")}
+              >
+                − Rusak / Hilang
+              </button>
+            </div>
+          )}
           <label>
-            Qty (boleh minus untuk barang rusak/hilang)
-            <input type="number" step="0.0001" value={qty} onChange={(e) => setQty(e.target.value)} required />
+            Qty ({type === "opening" ? "stok awal" : adjDirection === "out" ? "jumlah keluar" : "jumlah masuk"})
+            <input
+              type="number"
+              step="0.0001"
+              min="0.0001"
+              value={qty}
+              onChange={(e) => setQty(e.target.value)}
+              required
+            />
           </label>
           <label>
             Catatan
@@ -568,9 +637,15 @@ export function Stok({ me }: { me: Me }) {
               onChange={(e) => setTfNote(e.target.value)}
             />
           </label>
+          {fromWh && tfProductId && (
+            <div className="muted" style={{ fontSize: "0.9em" }}>
+              Stok gudang asal: <b>{fromWhAvailableBase.toLocaleString("id-ID", { maximumFractionDigits: 4 })} {tfProduct?.baseUnit ?? ""}</b>
+              {isOverStock && <span className="tag-late"> melebihi stok asal</span>}
+            </div>
+          )}
           <button
             className="pay"
-            disabled={busy || !fromWh || !toWh || fromWh === toWh || !tfProductId || !tfUnitId || !Number(tfQty)}
+            disabled={busy || !fromWh || !toWh || fromWh === toWh || !tfProductId || !tfUnitId || !Number(tfQty) || isOverStock}
           >
             {busy ? "Memproses…" : "Transfer Stok"}
           </button>
