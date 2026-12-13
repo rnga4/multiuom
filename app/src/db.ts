@@ -1,7 +1,19 @@
-import { Kysely, PostgresDialect, sql, type Transaction } from "kysely";
+import { Kysely, PostgresDialect, sql, type Generated, type Transaction } from "kysely";
 import pg from "pg";
 
+export type Role = "owner" | "admin" | "cashier" | "warehouse";
+
 export interface DB {
+  tenants: { id: string; status: "trial" | "active" | "suspended" | "closed" };
+  users: {
+    id: Generated<string>;
+    tenant_id: string;
+    name: string;
+    email: string;
+    password_hash: string;
+    role: Role;
+    is_active: Generated<boolean>;
+  };
   products: { id: string; sku: string; name: string; is_active: boolean };
 }
 
