@@ -43,6 +43,7 @@ POST /stock/transfers, filter gudang di GET /stock & penyesuaian stok, UI filter
 transfer antar-gudang, tab Master Gudang + edit/nonaktifkan gudang, sinkronisasi klik baris ke kedua form,
 konversi satuan di tabel stok, toggle +/- penyesuaian, cek sisa stok gudang asal,
 pemilihan gudang di form penjualan/pembelian UI + backend, & riwayat mutasi / kartu stok GET /stock/movements + UI),
+dashboard owner (GET /dashboard/summary + tab Dashboard owner),
 Dockerfile app, backup harian (cron 03:30, simpan 14 file), buat toko baru + owner via
 scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API).
 Belum: PWA offline (Dexie).

@@ -14,6 +14,7 @@ import { customerRoutes } from "./customers.js";
 import { userRoutes } from "./users.js";
 import { purchaseRoutes } from "./purchases.js";
 import { warehouseRoutes } from "./warehouses.js";
+import { dashboardRoutes } from "./dashboard.js";
 
 const secret = process.env.JWT_SECRET;
 if (!secret || secret.length < 32) throw new Error("JWT_SECRET minimal 32 karakter");
@@ -39,6 +40,7 @@ await app.register(customerRoutes);
 await app.register(userRoutes);
 await app.register(purchaseRoutes);
 await app.register(warehouseRoutes);
+await app.register(dashboardRoutes);
 
 app.get("/health", async () => {
   await sql`select 1`.execute(db);

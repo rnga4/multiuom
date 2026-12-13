@@ -4,6 +4,7 @@ import { api, hasToken, setTokens } from "./api";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
 import { Master, Piutang, Riwayat, Stok } from "./pages";
 import { Pembelian } from "./purchases";
+import { OwnerDashboard } from "./dashboard";
 
 interface CartLine {
   productId: string;
@@ -69,7 +70,7 @@ export default function App() {
   );
 }
 
-type Tab = "kasir" | "riwayat" | "piutang" | "stok" | "pembelian" | "master";
+type Tab = "dashboard" | "kasir" | "riwayat" | "piutang" | "stok" | "pembelian" | "master";
 
 function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const tabs: [Tab, string][] =
@@ -81,14 +82,24 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             ["riwayat", "Riwayat"],
             ["piutang", "Piutang"],
           ]
-        : [
-            ["kasir", "Kasir"],
-            ["riwayat", "Riwayat"],
-            ["piutang", "Piutang"],
-            ["pembelian", "Pembelian"],
-            ["stok", "Stok"],
-            ["master", "Master"],
-          ];
+        : me.role === "owner"
+          ? [
+              ["dashboard", "Dashboard"],
+              ["kasir", "Kasir"],
+              ["riwayat", "Riwayat"],
+              ["piutang", "Piutang"],
+              ["pembelian", "Pembelian"],
+              ["stok", "Stok"],
+              ["master", "Master"],
+            ]
+          : [
+              ["kasir", "Kasir"],
+              ["riwayat", "Riwayat"],
+              ["piutang", "Piutang"],
+              ["pembelian", "Pembelian"],
+              ["stok", "Stok"],
+              ["master", "Master"],
+            ];
   const [tab, setTab] = useState<Tab>(tabs[0]![0]);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -129,6 +140,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           <button type="button" onClick={onLogout}>Keluar</button>
         </div>
       </header>
+      {tab === "dashboard" && <OwnerDashboard />}
       {tab === "kasir" && <Kasir />}
       {tab === "riwayat" && <Riwayat me={me} />}
       {tab === "piutang" && <Piutang />}
