@@ -20,6 +20,8 @@ export interface SalesTables {
     discount: Numeric;
     total: Numeric;
     due_date: ColumnType<Date | null, string | null, string | null>;
+    sold_at: ColumnType<Date, Date | undefined, Date>;
+    created_at: ColumnType<Date, Date | undefined, Date>;
   };
   sale_items: {
     id: Id;
@@ -43,6 +45,8 @@ export interface SalesTables {
     method: "cash" | "transfer" | "qris" | "other";
     received_by: string;
     voided_at: Stamp;
+    paid_at: Stamp;
+    created_at: Stamp;
   };
   stock_movements: {
     id: Id;

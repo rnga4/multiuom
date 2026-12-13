@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
 import { z } from "zod";
@@ -15,7 +14,7 @@ const customerBody = z.object({
 });
 const listQuery = z.object({ q: z.string().trim().max(100).default("") });
 const paymentBody = z.object({
-  id: z.string().uuid().optional(), // kirim ulang tidak dobel
+  id: z.string().uuid(), // wajib dari kasir: kirim ulang tidak dobel
   amount: z.number().positive().max(1e12),
   method: z.enum(["cash", "transfer", "qris", "other"]),
 });
@@ -31,7 +30,8 @@ export async function customerRoutes(app: FastifyInstance) {
     return withTenant(req.user.tid, (trx) =>
       trx
         .selectFrom("customers")
-        .select(["id", "name", "phone", "credit_limit as creditLimit", "payment_term_days as paymentTermDays"])
+        .leftJoin("price_tiers", "price_tiers.id", "customers.price_tier_id")
+        .select(["id", "name", "phone", "credit_limit as creditLimit", "payment_term_days as paymentTermDays", "price_tiers.code as tier"])
         .where("is_active", "=", true)
         .where("name", "ilike", like)
         .orderBy("name")
@@ -86,7 +86,7 @@ export async function customerRoutes(app: FastifyInstance) {
     if (!p.success || !parsed.success) return reply.code(400).send({ error: "input tidak valid" });
     const b = parsed.data;
     const saleId = p.data.id;
-    const paymentId = b.id ?? randomUUID();
+    const paymentId = b.id;
     const { tid: tenant_id, sub: userId } = req.user;
 
     const result = await withTenant(tenant_id, async (trx) => {

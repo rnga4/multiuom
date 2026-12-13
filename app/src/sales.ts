@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { cartTotal, lineTotal, pickPrice, toBaseQty } from "@multi-uom/shared";
 import type { FastifyInstance } from "fastify";
 import { sql } from "kysely";
@@ -8,7 +7,7 @@ import { withTenant } from "./db.js";
 
 const amount = z.number().min(0).max(1e12);
 const createBody = z.object({
-  id: z.string().uuid().optional(), // dibuat di kasir: kirim ulang tidak dobel
+  id: z.string().uuid(), // wajib dari kasir: kirim ulang tidak dobel
   customerId: z.string().uuid().optional(),
   tier: z.string().min(1).max(20).optional(),
   discount: amount.default(0),
@@ -45,7 +44,7 @@ export async function salesRoutes(app: FastifyInstance) {
     if (!body.success) return reply.code(400).send({ error: body.error.issues.map((i) => i.message).join(", ") });
     const b = body.data;
     const { tid: tenant_id, sub: userId } = req.user;
-    const saleId = b.id ?? randomUUID();
+    const saleId = b.id;
 
     const result = await withTenant(tenant_id, async (trx) => {
       // kiriman ulang dengan id sama antre di sini
@@ -63,9 +62,12 @@ export async function salesRoutes(app: FastifyInstance) {
 
       const tiers = await trx.selectFrom("price_tiers").select(["id", "code"]).execute();
       const defaultTier = await trx.selectFrom("price_tiers").select(["id", "code"]).where(sql<boolean>`is_default`).executeTakeFirstOrThrow();
-      const tier = b.tier
-        ? (tiers.find((t) => t.code === b.tier) ?? fail(400, `tingkat harga ${b.tier} tidak ada`))
-        : (tiers.find((t) => t.id === customer?.price_tier_id) ?? defaultTier);
+      // kasir tidak memilih tingkat harga; ikut pelanggan atau default. owner/admin boleh override.
+      const canPickTier = req.user.role === "owner" || req.user.role === "admin";
+      const tier =
+        canPickTier && b.tier
+          ? (tiers.find((t) => t.code === b.tier) ?? fail(400, `tingkat harga ${b.tier} tidak ada`))
+          : (tiers.find((t) => t.id === customer?.price_tier_id) ?? defaultTier);
 
       const units = await trx
         .selectFrom("product_units")
@@ -225,6 +227,71 @@ export async function salesRoutes(app: FastifyInstance) {
       await trx.insertInto("audit_logs").values({ tenant_id, user_id: userId, action: "sale.void", entity: "sales", entity_id: id }).execute();
     });
     return { ok: true };
+  });
+
+  app.get("/sales", async (req) =>
+    withTenant(req.user.tid, (trx) =>
+      trx
+        .selectFrom("sales")
+        .leftJoin("customers", "customers.id", "sales.customer_id")
+        .select([
+          "sales.id",
+          "sales.invoice_no as invoiceNo",
+          "sales.sold_at as soldAt",
+          "sales.total",
+          "sales.status",
+          "customers.name as customer",
+        ])
+        .orderBy("sales.sold_at", "desc")
+        .limit(50)
+        .execute(),
+    ),
+  );
+
+  app.get("/sales/:id", async (req, reply) => {
+    const p = params.safeParse(req.params);
+    if (!p.success) return reply.code(400).send({ error: "id tidak valid" });
+    return withTenant(req.user.tid, async (trx) => {
+      const sale = await trx
+        .selectFrom("sales")
+        .leftJoin("customers", "customers.id", "sales.customer_id")
+        .select([
+          "sales.id",
+          "sales.invoice_no as invoiceNo",
+          "sales.sold_at as soldAt",
+          "sales.subtotal",
+          "sales.discount",
+          "sales.total",
+          "sales.status",
+          "sales.due_date as dueDate",
+          "customers.name as customer",
+        ])
+        .where("sales.id", "=", p.data.id)
+        .executeTakeFirst();
+      if (!sale) fail(404, "transaksi tidak ada");
+      const items = await trx
+        .selectFrom("sale_items")
+        .innerJoin("products", "products.id", "sale_items.product_id")
+        .innerJoin("product_units", "product_units.id", "sale_items.product_unit_id")
+        .innerJoin("units", "units.id", "product_units.unit_id")
+        .select([
+          "products.name",
+          "units.code as unit",
+          "sale_items.qty",
+          "sale_items.unit_price as unitPrice",
+          "sale_items.discount",
+          "sale_items.line_total as lineTotal",
+        ])
+        .where("sale_items.sale_id", "=", p.data.id)
+        .execute();
+      const payments = await trx
+        .selectFrom("payments")
+        .select(["amount", "method", "paid_at as paidAt"])
+        .where("sale_id", "=", p.data.id)
+        .where("voided_at", "is", null)
+        .execute();
+      return { ...sale, items, payments };
+    });
   });
 
   app.get("/stock", async (req) =>

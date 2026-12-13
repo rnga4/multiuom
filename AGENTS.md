@@ -7,13 +7,18 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 - app/: Fastify, Kysely, zod, @fastify/jwt, argon2
 - shared/: konversi satuan + harga (dipakai server dan kasir)
 - PostgreSQL 17 (RLS), Redis 7, Docker Compose
-- Rencana web/: React + Vite PWA + Dexie; job queue BullMQ
+- web/: React + Vite (UI kasir). PWA/Dexie (offline) belum
+- Job queue BullMQ belum
 
 ## Perintah
-    docker compose up -d
-    npm run dev -w app          # port dari PORT di .env (8113)
+    docker compose up -d                          # db, redis, app (UI + API :8113), adminer
+    docker compose up -d --build app              # setelah ubah kode app/ atau web/
+    npm run dev -w app                            # API hot-reload di host (hentikan container app dulu)
+    npm run dev -w web                            # UI dev di :5173, proxy ke :8113
     npm run typecheck -w app
+    npm test -w app                               # uang + alur jual/void (butuh DB dev nyala)
     npm test -w shared
+    PW=... npm run create-user -w app -- demo <email> "<nama>"   # owner
 
 ## Aturan wajib
 - Query data toko hanya lewat withTenant(); app konek sebagai app_user
@@ -26,7 +31,8 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 - Perubahan diberikan sebagai blok heredoc kecil, satu per satu
 
 ## Status
-Selesai: schema + hardening, login, produk, shared, penjualan + void, stok masuk/penyesuaian, pelanggan, cicilan piutang
-Belum: pembelian supplier + hutang, logout/revoke token,
-kasir PWA, test integrasi, Dockerfile app
-002_seed_dev.sql = data demo, hapus sebelum produksi
+Selesai: schema + hardening, login, produk, shared, penjualan + void, stok masuk/penyesuaian,
+pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /products/:id/prices),
+riwayat transaksi (GET /sales, GET /sales/:id), UI kasir (web/), Dockerfile app
+Belum: pembelian supplier + hutang, logout/revoke token, PWA offline (Dexie), qty < 1 tanpa harga dasar
+db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run)

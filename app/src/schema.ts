@@ -19,7 +19,7 @@ export interface DB extends SalesTables {
     is_active: Generated<boolean>;
   };
   units: { id: Id; tenant_id: string; code: string; name: string };
-  price_tiers: { id: Id; tenant_id: string; code: string; name: string };
+  price_tiers: { id: Id; tenant_id: string; code: string; name: string; is_default: boolean };
   products: {
     id: Id;
     tenant_id: string;

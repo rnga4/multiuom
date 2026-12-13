@@ -11,6 +11,21 @@ const listQuery = z.object({
 const code = z.string().trim().min(1).max(20);
 const money = z.number().min(0).max(1e12);
 
+const idParams = z.object({ id: z.string().uuid() });
+const priceBody = z.object({
+  prices: z
+    .array(
+      z.object({
+        productUnitId: z.string().uuid(),
+        tier: code,
+        minQty: z.number().positive().max(1e9).default(1),
+        price: money,
+      }),
+    )
+    .min(1)
+    .max(100),
+});
+
 const createBody = z
   .object({
     sku: z.string().trim().min(1).max(50),
@@ -43,6 +58,16 @@ function fail400(message: string): never {
 
 export async function productRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
+
+  app.get("/price-tiers", async (req) =>
+    withTenant(req.user.tid, (trx) =>
+      trx
+        .selectFrom("price_tiers")
+        .select(["code", "name", "is_default as isDefault"])
+        .orderBy("code")
+        .execute(),
+    ),
+  );
 
   app.get("/products", async (req, reply) => {
     const query = listQuery.safeParse(req.query);
@@ -166,5 +191,36 @@ export async function productRoutes(app: FastifyInstance) {
       }
       throw err;
     }
+  });
+
+  // ubah harga = keputusan uang, hanya owner/admin. Baris yang sudah ada di-update.
+  app.patch("/products/:id/prices", async (req, reply) => {
+    if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
+    const p = idParams.safeParse(req.params);
+    const body = priceBody.safeParse(req.body);
+    if (!p.success || !body.success) return reply.code(400).send({ error: "input tidak valid" });
+    const tenant_id = req.user.tid;
+    const productId = p.data.id;
+
+    await withTenant(tenant_id, async (trx) => {
+      const unitIds = new Set(
+        (await trx.selectFrom("product_units").select("id").where("product_id", "=", productId).execute()).map((u) => u.id),
+      );
+      const tiers = new Map((await trx.selectFrom("price_tiers").select(["code", "id"]).execute()).map((t) => [t.code, t.id]));
+      for (const price of body.data.prices) {
+        if (!unitIds.has(price.productUnitId)) fail400("satuan bukan milik produk ini");
+        const tierId = tiers.get(price.tier) ?? fail400(`tingkat harga ${price.tier} tidak ada`);
+        await trx
+          .insertInto("product_prices")
+          .values({ tenant_id, product_unit_id: price.productUnitId, price_tier_id: tierId, min_qty: price.minQty, price: price.price })
+          .onConflict((oc) => oc.columns(["tenant_id", "product_unit_id", "price_tier_id", "min_qty"]).doUpdateSet({ price: price.price }))
+          .execute();
+      }
+      await trx
+        .insertInto("audit_logs")
+        .values({ tenant_id, user_id: req.user.sub, action: "price.update", entity: "products", entity_id: productId })
+        .execute();
+    });
+    return { ok: true };
   });
 }

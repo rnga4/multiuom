@@ -6,11 +6,13 @@
     "dev": "tsx watch --env-file=../.env src/server.ts",
     "smoke": "tsx --env-file=../.env src/smoke.ts",
     "typecheck": "tsc --noEmit",
+    "test": "tsx --env-file=../.env --test src/*.test.ts",
     "create-user": "tsx --env-file=../.env src/create-user.ts"
   },
   "dependencies": {
     "@fastify/jwt": "^10.2.9",
     "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
     "@multi-uom/shared": "*",
     "argon2": "^0.45.3",
     "fastify": "^5.12.9",

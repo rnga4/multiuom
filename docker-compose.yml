@@ -84,26 +84,27 @@ services:
         condition: service_healthy
 
   # ---------------------------------------------------------------
-  # APP: aktifkan kalau backend sudah ada (folder ./app + Dockerfile)
-  # Koneksi pakai role app_user (kena RLS), BUKAN role admin.
+  # APP: backend API. Koneksi pakai role app_user (kena RLS), BUKAN admin.
+  # Setelah ubah kode: docker compose up -d --build app
   # ---------------------------------------------------------------
-  # app:
-  #   build: ./app
-  #   restart: unless-stopped
-  #   environment:
-  #     DATABASE_URL: postgres://app_user:${APP_DB_PASSWORD}@db:5432/${POSTGRES_DB:-multiuom}
-  #     REDIS_URL: redis://redis:6379
-  #     TZ: Asia/Jakarta
-  #   depends_on:
-  #     db:
-  #       condition: service_healthy
-  #     redis:
-  #       condition: service_healthy
-  #   labels:
-  #     - traefik.enable=true
-  #     - traefik.http.routers.app.rule=Host(`localhost`) || HostRegexp(`^.+\.localhost$`)
-  #     - traefik.http.routers.app.entrypoints=web
-  #     - traefik.http.services.app.loadbalancer.server.port=3000
+  app:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: 8113
+      DB_HOST: db
+      DB_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-multiuom}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?isi APP_DB_PASSWORD di file .env}
+      JWT_SECRET: ${JWT_SECRET:?isi JWT_SECRET di file .env}
+      TZ: Asia/Jakarta
+    ports:
+      - "127.0.0.1:${APP_PORT:-8113}:8113"
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   pgdata:

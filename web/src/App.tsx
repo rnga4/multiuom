@@ -1,0 +1,476 @@
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { cartTotal, lineTotal, pickPrice } from "@multi-uom/shared";
+import { api, hasToken, setTokens } from "./api";
+
+interface Price {
+  tier: string;
+  minQty: string;
+  price: string;
+}
+interface ProductUnit {
+  id: string;
+  unit: string;
+  conversion: string;
+  barcode: string | null;
+  isDefaultSale: boolean;
+  prices: Price[];
+}
+interface Product {
+  id: string;
+  sku: string;
+  name: string;
+  baseUnit: string;
+  units: ProductUnit[];
+}
+interface Customer {
+  id: string;
+  name: string;
+  phone: string | null;
+  creditLimit: string;
+  paymentTermDays: number;
+  tier: string | null;
+}
+interface Tier {
+  code: string;
+  name: string;
+  isDefault: boolean;
+}
+interface Me {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+}
+interface CartLine {
+  unit: ProductUnit;
+  name: string;
+  qty: string;
+}
+interface SaleResult {
+  invoiceNo: string;
+  total: string;
+  change: string;
+  outstanding: string;
+  lines: { name: string; unit: string; qty: string; total: string }[];
+}
+
+const rupiah = (v: string | number) =>
+  "Rp " + Number(v).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function priceAt(unit: ProductUnit, qty: string, tier: string): string | null {
+  try {
+    return pickPrice(unit.prices, qty || "1", tier);
+  } catch {
+    return null;
+  }
+}
+
+function lineAt(unit: ProductUnit, qty: string, tier: string): string | null {
+  const price = priceAt(unit, qty, tier);
+  if (!price) return null;
+  try {
+    return lineTotal({ qty, unitPrice: price });
+  } catch {
+    return null;
+  }
+}
+
+export default function App() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!hasToken()) {
+      setReady(true);
+      return;
+    }
+    api<Me>("/auth/me")
+      .then(setMe)
+      .catch(() => setTokens(null))
+      .finally(() => setReady(true));
+  }, []);
+
+  if (!ready) return <div className="center">Memuat…</div>;
+  if (!me) return <Login onLogin={setMe} />;
+  return (
+    <Kasir
+      me={me}
+      onLogout={() => {
+        setTokens(null);
+        setMe(null);
+      }}
+    />
+  );
+}
+
+function Login({ onLogin }: { onLogin: (me: Me) => void }) {
+  const [slug, setSlug] = useState("demo");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      setTokens(null);
+      const tokens = await api<{ accessToken: string; refreshToken: string }>("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ slug, email, password }),
+      });
+      setTokens(tokens);
+      onLogin(await api<Me>("/auth/me"));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="login" onSubmit={submit}>
+      <h1>Kasir</h1>
+      <label>
+        Toko (slug)
+        <input value={slug} onChange={(e) => setSlug(e.target.value)} required />
+      </label>
+      <label>
+        Email
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+      </label>
+      <label>
+        Password
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+      </label>
+      {error && <p className="error">{error}</p>}
+      <button disabled={busy}>{busy ? "Masuk…" : "Masuk"}</button>
+    </form>
+  );
+}
+
+function Kasir({ me, onLogout }: { me: Me; onLogout: () => void }) {
+  const [q, setQ] = useState("");
+  const [products, setProducts] = useState<Product[]>([]);
+  const [tiers, setTiers] = useState<Tier[]>([]);
+  const [customerQ, setCustomerQ] = useState("");
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customer, setCustomer] = useState<Customer | null>(null);
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [discount, setDiscount] = useState("");
+  const [payment, setPayment] = useState("");
+  const [paymentTouched, setPaymentTouched] = useState(false);
+  const [method, setMethod] = useState("cash");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<SaleResult | null>(null);
+  const saleId = useRef<string | null>(null);
+
+  useEffect(() => {
+    api<Tier[]>("/price-tiers").then(setTiers).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      api<Product[]>(`/products?limit=50&q=${encodeURIComponent(q)}`)
+        .then(setProducts)
+        .catch((err) => setError((err as Error).message));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  useEffect(() => {
+    if (!customerQ.trim()) {
+      setCustomers([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api<Customer[]>(`/customers?q=${encodeURIComponent(customerQ)}`).then(setCustomers).catch(() => {});
+    }, 200);
+    return () => clearTimeout(t);
+  }, [customerQ]);
+
+  const tier = customer?.tier ?? tiers.find((t) => t.isDefault)?.code ?? tiers[0]?.code ?? "";
+
+  const totals = useMemo(() => {
+    if (!cart.length) return null;
+    try {
+      const lines = cart.map((l) => {
+        const unitPrice = priceAt(l.unit, l.qty, tier);
+        if (!unitPrice) throw new Error("harga belum di-set");
+        return { qty: l.qty, unitPrice };
+      });
+      return cartTotal(lines, discount || "0");
+    } catch {
+      return null;
+    }
+  }, [cart, discount, tier]);
+
+  useEffect(() => {
+    if (!paymentTouched) setPayment(totals?.total ?? "");
+  }, [totals, paymentTouched]);
+
+  if (me.role === "warehouse") {
+    return (
+      <div className="center">
+        <p>Akun gudang tidak bisa memakai kasir.</p>
+        <button onClick={onLogout}>Keluar</button>
+      </div>
+    );
+  }
+
+  function add(p: Product, unit: ProductUnit) {
+    setResult(null);
+    setCart((c) => {
+      const i = c.findIndex((l) => l.unit.id === unit.id);
+      if (i < 0) return [...c, { unit, name: p.name, qty: "1" }];
+      const next = [...c];
+      next[i] = { ...next[i]!, qty: String(Number(next[i]!.qty) + 1) };
+      return next;
+    });
+  }
+
+  function setQty(i: number, qty: string) {
+    setCart((c) => c.map((l, j) => (j === i ? { ...l, qty } : l)));
+  }
+
+  function remove(i: number) {
+    setCart((c) => c.filter((_, j) => j !== i));
+  }
+
+  async function checkout() {
+    if (!totals || !cart.length) return;
+    setBusy(true);
+    setError("");
+    setResult(null);
+    const paid = payment === "" ? Number(totals.total) : Number(payment);
+    try {
+      saleId.current ??= crypto.randomUUID(); // dipakai ulang kalau retry, jadi tidak dobel
+      const res = await api<{ invoiceNo: string; total: string; change: string; outstanding: string }>("/sales", {
+        method: "POST",
+        body: JSON.stringify({
+          id: saleId.current,
+          customerId: customer?.id,
+          discount: Number(discount || 0),
+          items: cart.map((l) => ({ productUnitId: l.unit.id, qty: Number(l.qty), discount: 0 })),
+          ...(paid > 0 ? { payment: { amount: paid, method } } : {}),
+        }),
+      });
+      setResult({
+        ...res,
+        lines: cart.map((l) => ({
+          name: l.name,
+          unit: l.unit.unit,
+          qty: l.qty,
+          total: lineAt(l.unit, l.qty, tier) ?? "0.00",
+        })),
+      });
+      setCart([]);
+      setDiscount("");
+      setPayment("");
+      setPaymentTouched(false);
+      setCustomer(null);
+      setCustomerQ("");
+      saleId.current = null;
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const grand = Number(totals?.total ?? 0);
+  const paid = payment === "" ? grand : Number(payment);
+
+  return (
+    <div className="app">
+      <header>
+        <strong>Kasir</strong>
+        <span>
+          {me.name} · {me.role}
+        </span>
+        <button onClick={onLogout}>Keluar</button>
+      </header>
+
+      {error && <div className="error">{error}</div>}
+
+      <main>
+        <section className="left">
+          <input autoFocus placeholder="Cari produk (nama atau SKU)" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="products">
+            {products.map((p) => (
+              <div className="product" key={p.id}>
+                <div className="pname">
+                  <b>{p.name}</b>
+                  <small>
+                    {p.sku} · dasar {p.baseUnit}
+                  </small>
+                </div>
+                <div className="units">
+                  {p.units.map((u) => {
+                    const price = priceAt(u, "1", tier);
+                    return (
+                      <button key={u.id} disabled={!price} onClick={() => add(p, u)}>
+                        + {u.unit} <span>{price ? rupiah(price) : "harga belum di-set"}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            {!products.length && <p className="muted">Produk tidak ditemukan.</p>}
+          </div>
+        </section>
+
+        <section className="right">
+          <h3>Keranjang</h3>
+          {!cart.length && <p className="muted">Belum ada item.</p>}
+          {cart.map((l, i) => (
+            <div className="cartline" key={l.unit.id}>
+              <div>
+                {l.name} <small>({l.unit.unit})</small>
+              </div>
+              <input type="number" min="0.0001" step="0.0001" value={l.qty} onChange={(e) => setQty(i, e.target.value)} />
+              <span>{lineAt(l.unit, l.qty, tier) ? rupiah(lineAt(l.unit, l.qty, tier)!) : "—"}</span>
+              <button onClick={() => remove(i)} title="hapus">
+                ×
+              </button>
+            </div>
+          ))}
+
+          <div className="field">
+            <label>Pelanggan (opsional, untuk tempo)</label>
+            {customer ? (
+              <div className="chip">
+                {customer.name} · {customer.tier ?? "ecer"}
+                <button
+                  onClick={() => {
+                    setCustomer(null);
+                    setCustomerQ("");
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ) : (
+              <>
+                <input value={customerQ} onChange={(e) => setCustomerQ(e.target.value)} placeholder="Cari nama pelanggan" />
+                {customers.length > 0 && (
+                  <div className="dropdown">
+                    {customers.map((c) => (
+                      <button
+                        key={c.id}
+                        onClick={() => {
+                          setCustomer(c);
+                          setCustomers([]);
+                          setCustomerQ("");
+                        }}
+                      >
+                        {c.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="field">
+            <label>Diskon total (Rp)</label>
+            <input type="number" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} />
+          </div>
+
+          <div className="totals">
+            <div>
+              <span>Subtotal</span>
+              <span>{totals ? rupiah(totals.subtotal) : "—"}</span>
+            </div>
+            <div>
+              <span>Diskon</span>
+              <span>{totals ? rupiah(totals.discount) : "—"}</span>
+            </div>
+            <div className="grand">
+              <b>Total</b>
+              <b>{totals ? rupiah(totals.total) : "—"}</b>
+            </div>
+          </div>
+
+          <div className="field">
+            <label>Bayar</label>
+            <div className="payrow">
+              <input
+                type="number"
+                min="0"
+                value={payment}
+                onChange={(e) => {
+                  setPaymentTouched(true);
+                  setPayment(e.target.value);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setPayment(totals?.total ?? "");
+                  setPaymentTouched(false);
+                }}
+              >
+                Pas
+              </button>
+              <select value={method} onChange={(e) => setMethod(e.target.value)}>
+                <option value="cash">Tunai</option>
+                <option value="transfer">Transfer</option>
+                <option value="qris">QRIS</option>
+                <option value="other">Lain</option>
+              </select>
+            </div>
+          </div>
+
+          {paid > grand && <p className="muted">Kembali {rupiah(paid - grand)}</p>}
+          {paid < grand &&
+            (customer ? (
+              <p className="muted">Sisa jadi piutang {rupiah(grand - paid)}</p>
+            ) : (
+              <p className="muted">Pilih pelanggan untuk jual tempo.</p>
+            ))}
+
+          <button className="pay" disabled={!totals || !cart.length || busy} onClick={checkout}>
+            {busy ? "Menyimpan…" : "Bayar"}
+          </button>
+
+          {result && (
+            <div className="receipt">
+              <h3>Struk</h3>
+              <p className="muted">{result.invoiceNo}</p>
+              {result.lines.map((l, i) => (
+                <div className="rline" key={i}>
+                  <span>
+                    {l.name} × {l.qty} {l.unit}
+                  </span>
+                  <span>{rupiah(l.total)}</span>
+                </div>
+              ))}
+              <div className="rline">
+                <b>Total</b>
+                <b>{rupiah(result.total)}</b>
+              </div>
+              {Number(result.change) > 0 && (
+                <div className="rline">
+                  <span>Kembali</span>
+                  <span>{rupiah(result.change)}</span>
+                </div>
+              )}
+              {Number(result.outstanding) > 0 && (
+                <div className="rline">
+                  <span>Piutang</span>
+                  <span>{rupiah(result.outstanding)}</span>
+                </div>
+              )}
+              <button onClick={() => window.print()}>Cetak</button>
+            </div>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
