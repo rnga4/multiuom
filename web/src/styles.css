@@ -914,3 +914,61 @@ button.pill.on {
   background: var(--surface);
   border-color: var(--accent, #2563eb);
 }
+
+/* ---------- Dashboard owner ---------- */
+.dash { display: grid; gap: 20px; padding: 16px; }
+.dash-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.dash-head h2 { margin: 0; }
+.dash-actions { display: flex; align-items: center; gap: 10px; }
+.dash-group-title {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.dash-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.dash-kpi {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.dash-kpi.is-primary { border-left-color: var(--primary); background: var(--primary-soft); }
+.dash-kpi.is-warn { border-left-color: #b54708; }
+.dash-kpi-label { font-size: 0.85rem; color: var(--muted); }
+.dash-kpi-value { font-size: 1.45rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.dash-kpi-sub { font-size: 0.82rem; color: var(--muted); }
+.dash-skeleton { min-height: 92px; background: var(--surface-subtle); animation: dash-pulse 1.2s ease-in-out infinite; }
+@keyframes dash-pulse { 50% { opacity: 0.55; } }
+
+.dash-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.dash-panel {
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.dash-panel h3 { margin: 0 0 10px; font-size: 1rem; }
+.dash-table-wrap { overflow-x: auto; }
+.dash-empty { padding: 12px 0; text-align: center; color: var(--muted); }
+
+.dash-bar { height: 6px; margin-top: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.dash-bar > i { display: block; height: 100%; background: #b54708; }
+.dash-bar.is-out > i { background: var(--danger-text); }
+
+.dash-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+.dash-badge.ok { background: var(--primary-soft); color: var(--primary); }
+.dash-badge.void { background: var(--danger-bg); color: var(--danger-text); }
+
+@media (max-width: 640px) {
+  .dash { padding: 10px; }
+  .dash-kpi-value { font-size: 1.25rem; }
+  .dash-panels { grid-template-columns: 1fr; }
+}
