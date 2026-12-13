@@ -1038,3 +1038,29 @@ button.pill.on {
 .pcard.is-out .pcard-name,
 .pcard.is-out .pcard-price { opacity: 0.55; }
 .pcard.is-out .pcard-meta { color: var(--danger-text); font-weight: 600; }
+
+/* ---------- Kasir: footer lengket Total + Bayar ---------- */
+.paybar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 -1rem -1rem;
+  padding: 0.75rem 1rem 0.9rem;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius) var(--radius);
+  box-shadow: 0 -6px 12px rgba(16, 24, 40, 0.06);
+}
+.paybar .totals { background: var(--primary-soft); border-color: transparent; }
+.paybar .totals > div.grand { margin-top: 0; padding-top: 0; border-top: 0; font-size: 1.2rem; }
+.paybar .change-ok,
+.paybar .change-due,
+.paybar .credit-warn { margin: 0; }
+.kbd-hint { text-align: center; color: var(--muted); font-size: 0.74rem; }
+.quickpay { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+.quickpay > button.is-exact { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+.link-btn { color: var(--primary); }
+@media (max-width: 900px) { .kbd-hint { display: none; } }
+@media print { .paybar { display: none !important; } }

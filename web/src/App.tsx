@@ -238,6 +238,7 @@ function Kasir({ active }: { active: boolean }) {
   const [result, setResult] = useState<SaleResult | null>(null);
   const saleId = useRef<string | null>(null);
   const errRef = useRef<HTMLDivElement | null>(null);
+  const payRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (error) errRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [error]);
@@ -256,10 +257,15 @@ function Kasir({ active }: { active: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "F2" && active) {
+      if (!active) return;
+      if (e.key === "F2") {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
+      }
+      if (e.key === "F9") {
+        e.preventDefault();
+        payRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -418,6 +424,7 @@ function Kasir({ active }: { active: boolean }) {
       setCustomer(null);
       setCustomerQ("");
       saleId.current = null;
+      searchRef.current?.focus();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -430,6 +437,21 @@ function Kasir({ active }: { active: boolean }) {
   const grand = Number(totals?.total ?? 0);
   const paid = payment === "" ? grand : Number(payment);
   const nonCashOver = method !== "cash" && paid > grand;
+  const canPay = !!totals && cart.length > 0 && !busy && !nonCashOver;
+  payRef.current = () => {
+    if (canPay) void checkout();
+  };
+  // pecahan terdekat di atas total (pembulatan ke 5rb / 10rb / 50rb / 100rb), maksimal 3
+  const quickAmounts = (() => {
+    if (!totals || grand <= 0) return [];
+    const out = new Set<number>();
+    for (const d of [5000, 10000, 50000, 100000]) {
+      const v = Math.ceil(grand / d) * d;
+      if (v > grand) out.add(v);
+    }
+    return [...out].sort((a, b) => a - b).slice(0, 3);
+  })();
+  const singleWarehouse = warehouses.length <= 1;
 
   return (
     <>
@@ -446,6 +468,10 @@ function Kasir({ active }: { active: boolean }) {
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void addByCode(q);
+                }
+                if (e.key === "Escape") {
+                  setQ("");
+                  setError("");
                 }
               }}
             />
@@ -600,7 +626,7 @@ function Kasir({ active }: { active: boolean }) {
             </div>
           )}
 
-          {warehouses.length > 0 && (
+          {!singleWarehouse && (
             <div className="field">
               <label>Gudang / Lokasi Stok</label>
               <select value={saleWarehouseId} onChange={(e) => setSaleWarehouseId(e.target.value)}>
@@ -655,21 +681,6 @@ function Kasir({ active }: { active: boolean }) {
             <input type="number" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} />
           </div>
 
-          <div className="totals">
-            <div>
-              <span>Subtotal</span>
-              <span>{totals ? rupiah(totals.subtotal) : "—"}</span>
-            </div>
-            <div>
-              <span>Diskon</span>
-              <span>{totals ? rupiah(totals.discount) : "—"}</span>
-            </div>
-            <div className="grand">
-              <b>Total</b>
-              <b>{totals ? rupiah(totals.total) : "—"}</b>
-            </div>
-          </div>
-
           <div className="field">
             <label>Bayar</label>
             <div className="payrow">
@@ -680,6 +691,12 @@ function Kasir({ active }: { active: boolean }) {
                 onChange={(e) => {
                   setPaymentTouched(true);
                   setPayment(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    payRef.current();
+                  }
                 }}
               />
               <button
@@ -700,21 +717,52 @@ function Kasir({ active }: { active: boolean }) {
             </div>
           </div>
 
-          <div className="quickpay" role="group" aria-label="Nominal cepat">
-            {[10000, 20000, 50000, 100000].map((amt) => (
+          {method === "cash" && quickAmounts.length > 0 && (
+            <div className="quickpay" role="group" aria-label="Nominal cepat">
               <button
-                key={amt}
                 type="button"
+                className="is-exact"
                 onClick={() => {
-                  setPaymentTouched(true);
-                  setPayment(String(amt));
+                  setPayment(totals?.total ?? "");
+                  setPaymentTouched(false);
                 }}
               >
-                {amt / 1000}rb
+                Uang pas
               </button>
-            ))}
-          </div>
+              {quickAmounts.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => {
+                    setPaymentTouched(true);
+                    setPayment(String(amt));
+                  }}
+                >
+                  {rupiah(amt)}
+                </button>
+              ))}
+            </div>
+          )}
 
+          <div className="paybar">
+            <div className="totals">
+              {totals && Number(totals.discount) > 0 && (
+                <>
+                  <div>
+                    <span>Subtotal</span>
+                    <span>{rupiah(totals.subtotal)}</span>
+                  </div>
+                  <div>
+                    <span>Diskon</span>
+                    <span>−{rupiah(totals.discount)}</span>
+                  </div>
+                </>
+              )}
+              <div className="grand">
+                <b>Total</b>
+                <b>{totals ? rupiah(totals.total) : "—"}</b>
+              </div>
+            </div>
           {paid > grand && !nonCashOver && <p className="change-ok">Kembali {rupiah(paid - grand)}</p>}
           {nonCashOver && (
             <p className="credit-warn">
@@ -740,9 +788,11 @@ function Kasir({ active }: { active: boolean }) {
               {error}
             </div>
           )}
-          <button className="pay" disabled={!totals || !cart.length || busy || nonCashOver} onClick={checkout}>
-            {busy ? "Menyimpan…" : "Bayar"}
+          <button className="pay" disabled={!canPay} onClick={checkout}>
+            {busy ? "Menyimpan…" : "Bayar (F9)"}
           </button>
+          <small className="kbd-hint">F2 cari · Enter di kolom Bayar = bayar · Esc bersihkan</small>
+          </div>
 
           {result && (
             <div className="receipt">
