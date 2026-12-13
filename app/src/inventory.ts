@@ -143,7 +143,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           sm.product_id as "productId",
           p.sku,
           p.name as "productName",
-          p.base_unit as "baseUnit",
+          u.code as "baseUnit",
           sm.warehouse_id as "warehouseId",
           w.code as "warehouseCode",
           w.name as "warehouseName",
@@ -155,6 +155,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
           sm.occurred_at as "occurredAt"
         from stock_movements sm
         join products p on p.id = sm.product_id
+        join units u on u.id = p.base_unit_id
         join warehouses w on w.id = sm.warehouse_id
         where true
           ${prodFilter}

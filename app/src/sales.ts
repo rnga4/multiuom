@@ -348,15 +348,23 @@ export async function salesRoutes(app: FastifyInstance) {
     }
     return withTenant(req.user.tid, async (trx) => {
       const { rows } = q
-        ? await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string }>`
-            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
+        ? await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string; minStock: string; bigUnits: { unit: string; conversion: string }[] }>`
+            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit,
+              p.min_stock::text as "minStock",
+              coalesce((select json_agg(json_build_object('unit', bu.code, 'conversion', pu.conversion::text) order by pu.conversion desc)
+                        from product_units pu join units bu on bu.id = pu.unit_id
+                        where pu.product_id = p.id and pu.conversion > 1), '[]'::json) as "bigUnits"
             from products p
             join units u on u.id = p.base_unit_id
             left join stock_movements m on m.product_id = p.id and m.warehouse_id = ${q}::uuid
             where p.is_active and p.track_stock
             group by p.id, u.code order by p.name`.execute(trx)
-        : await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string }>`
-            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
+        : await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string; minStock: string; bigUnits: { unit: string; conversion: string }[] }>`
+            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit,
+              p.min_stock::text as "minStock",
+              coalesce((select json_agg(json_build_object('unit', bu.code, 'conversion', pu.conversion::text) order by pu.conversion desc)
+                        from product_units pu join units bu on bu.id = pu.unit_id
+                        where pu.product_id = p.id and pu.conversion > 1), '[]'::json) as "bigUnits"
             from products p
             join units u on u.id = p.base_unit_id
             left join stock_movements m on m.product_id = p.id

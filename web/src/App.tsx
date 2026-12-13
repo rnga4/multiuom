@@ -2,7 +2,8 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { cartTotal, lineTotal, pickPrice, toBaseQty } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
-import { Master, Piutang, Riwayat, Stok } from "./pages";
+import { Master, Piutang, Riwayat } from "./pages";
+import { Stok } from "./stok";
 import { Pembelian } from "./purchases";
 import { OwnerDashboard } from "./dashboard";
 

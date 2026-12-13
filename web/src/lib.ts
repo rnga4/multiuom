@@ -66,10 +66,13 @@ export interface Receivable {
   dueDate: string | null;
 }
 export interface StockRow {
+  productId: string;
   sku: string;
   name: string;
   qtyBase: string;
   unit: string;
+  minStock: string;
+  bigUnits: { unit: string; conversion: string }[];
 }
 export interface Supplier {
   id: string;
