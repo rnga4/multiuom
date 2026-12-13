@@ -1,31 +1,116 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { rupiah, tanggal, type Me, type Product, type Receivable, type SaleDetail, type SaleRow, type StockRow, type Tier, type User, type UserForm, type Customer, type CustomerForm, type ProductForm, type ProductUnitForm } from "./lib";
+import { notifyError, notifySuccess } from "./feedback";
+import { ReasonDialog } from "./confirm-dialog";
+import { getReceiptPaperWidth, printReceipt, saveReceiptPaperWidth, type ReceiptPaperWidth } from "./printing";
+import { ReceiptPrintBrand, ReceiptPrintFooter } from "./receipt-print";
+import { rupiah, tanggal, type Me, type Product, type Receivable, type SaleDetail, type SaleRow, type StockLocation, type StockRow, type Tier, type User, type UserForm, type Customer, type CustomerForm, type ProductForm, type ProductUnitForm } from "./lib";
+
+function paymentMethodName(method: string): string {
+  const labels: Record<string, string> = { cash: "Tunai", transfer: "Transfer", qris: "QRIS", other: "Lainnya" };
+  return labels[method] ?? method;
+}
+
+function localDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function outstandingTotal(rows: Receivable[]): string {
+  const cents = rows.reduce((sum, row) => {
+    const [whole = "0", fraction = ""] = row.outstanding.split(".");
+    return sum + BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2));
+  }, 0n);
+  return `${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
+}
+
+type ReceivableFilter = "all" | "not-due" | "due-today" | "overdue" | "no-date";
+
+function overdueDays(dueDate: string, today: string): number {
+  const due = new Date(`${dueDate}T00:00:00Z`).getTime();
+  const current = new Date(`${today}T00:00:00Z`).getTime();
+  return Math.max(0, Math.floor((current - due) / 86_400_000));
+}
 
 // ---------- Riwayat + cetak ulang + void ----------
 export function Riwayat({ me }: { me: Me }) {
   const [q, setQ] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [saleStatus, setSaleStatus] = useState<"all" | "completed" | "void">("all");
   const [rows, setRows] = useState<SaleRow[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
+  const [loadingRows, setLoadingRows] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [detail, setDetail] = useState<SaleDetail | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const receiptRef = useRef<HTMLDivElement | null>(null);
+  const [receiptPaperWidth, setReceiptPaperWidth] = useState<ReceiptPaperWidth>(getReceiptPaperWidth);
+  const [voidReason, setVoidReason] = useState("");
+  const [voidDialogOpen, setVoidDialogOpen] = useState(false);
+  const requestId = useRef(0);
+  const pageSize = 50;
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      api<SaleRow[]>(`/sales?q=${encodeURIComponent(q)}`)
-        .then(setRows)
-        .catch((err) => setError((err as Error).message));
-    }, 200);
-    return () => clearTimeout(t);
-  }, [q]);
+    const currentRequest = ++requestId.current;
+    const params = new URLSearchParams({ q, status: saleStatus, limit: String(pageSize), offset: "0" });
+    if (dateFrom) params.set("from", dateFrom);
+    if (dateTo) params.set("to", dateTo);
+    setRows([]);
+    setDetail(null);
+    setSelectedSaleId(null);
+    setHasMore(false);
+    setLoadingMore(false);
+    setError("");
+    setLoadingRows(true);
+    const timer = setTimeout(() => {
+      api<SaleRow[]>(`/sales?${params.toString()}`)
+        .then((result) => {
+          if (currentRequest !== requestId.current) return;
+          setRows(result);
+          setHasMore(result.length === pageSize);
+        })
+        .catch((err) => {
+          if (currentRequest === requestId.current) setError((err as Error).message);
+        })
+        .finally(() => {
+          if (currentRequest === requestId.current) setLoadingRows(false);
+        });
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [q, dateFrom, dateTo, saleStatus]);
 
-  async function load(id: string) {
+  async function loadMoreSales() {
+    if (loadingMore || !hasMore) return;
+    const currentRequest = requestId.current;
+    setLoadingMore(true);
+    const params = new URLSearchParams({ q, status: saleStatus, limit: String(pageSize), offset: String(rows.length) });
+    if (dateFrom) params.set("from", dateFrom);
+    if (dateTo) params.set("to", dateTo);
+    try {
+      const nextRows = await api<SaleRow[]>(`/sales?${params.toString()}`);
+      if (currentRequest !== requestId.current) return;
+      setRows((previous) => [...previous, ...nextRows]);
+      setHasMore(nextRows.length === pageSize);
+    } catch (err) {
+      if (currentRequest === requestId.current) setError((err as Error).message);
+    } finally {
+      if (currentRequest === requestId.current) setLoadingMore(false);
+    }
+  }
+
+  async function load(id: string, showFeedback = true) {
+    setSelectedSaleId(id);
     setBusy(true);
     setError("");
     try {
       setDetail(await api<SaleDetail>(`/sales/${id}`));
+      if (showFeedback) notifySuccess("Detail transaksi dibuka", id);
     } catch (err) {
+      setSelectedSaleId(null);
       setError((err as Error).message);
+      if (showFeedback) notifyError("Gagal membuka transaksi", err);
     } finally {
       setBusy(false);
     }
@@ -33,16 +118,20 @@ export function Riwayat({ me }: { me: Me }) {
 
   async function voidSale() {
     if (!detail) return;
-    const reason = window.prompt(`Void ${detail.invoiceNo}? Tulis alasannya:`);
+    const reason = voidReason.trim();
     if (!reason) return;
     setBusy(true);
     setError("");
     try {
       await api(`/sales/${detail.id}/void`, { method: "POST", body: JSON.stringify({ reason }) });
       setRows((prev) => prev.map((r) => (r.id === detail.id ? { ...r, status: "void" } : r)));
-      await load(detail.id);
+      notifySuccess("Transaksi dibatalkan", detail.invoiceNo);
+      setVoidDialogOpen(false);
+      setVoidReason("");
+      await load(detail.id, false);
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal membatalkan transaksi", err);
     } finally {
       setBusy(false);
     }
@@ -51,10 +140,16 @@ export function Riwayat({ me }: { me: Me }) {
   const canVoid = me.role === "owner" || me.role === "admin";
 
   return (
-    <div className="page">
+    <div className="page sales-history-page">
       {error && <div className="error">{error}</div>}
+      {voidDialogOpen && detail && <ReasonDialog title={`Void ${detail.invoiceNo}?`} description="Transaksi akan dibatalkan dan dicatat di riwayat." value={voidReason} onChange={setVoidReason} onCancel={() => setVoidDialogOpen(false)} onConfirm={() => void voidSale()} busy={busy} />}
       <section className="left">
         <input autoFocus placeholder="Cari nomor nota atau nama pelanggan" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="sales-filter-grid">
+          <label>Dari tanggal<input type="date" value={dateFrom} max={dateTo || undefined} onChange={(event) => setDateFrom(event.target.value)} /></label>
+          <label>Sampai tanggal<input type="date" value={dateTo} min={dateFrom || undefined} onChange={(event) => setDateTo(event.target.value)} /></label>
+          <label>Status<select value={saleStatus} onChange={(event) => setSaleStatus(event.target.value as typeof saleStatus)}><option value="all">Semua transaksi</option><option value="completed">Selesai</option><option value="void">Void</option></select></label>
+        </div>
         <table className="list">
           <thead>
             <tr>
@@ -67,7 +162,20 @@ export function Riwayat({ me }: { me: Me }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id} className={detail?.id === r.id ? "on" : ""} onClick={() => load(r.id)}>
+              <tr
+                key={r.id}
+                data-haptic
+                tabIndex={0}
+                aria-selected={selectedSaleId === r.id}
+                className="sale-row"
+                onClick={() => void load(r.id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    void load(r.id);
+                  }
+                }}
+              >
                 <td>{r.invoiceNo}</td>
                 <td>{tanggal(r.soldAt)}</td>
                 <td>{r.customer ?? "umum"}</td>
@@ -77,22 +185,29 @@ export function Riwayat({ me }: { me: Me }) {
             ))}
           </tbody>
         </table>
-        {!rows.length && <p className="muted">Tidak ada transaksi.</p>}
+        {!rows.length && <p className="muted">{loadingRows ? "Memuat transaksi…" : "Tidak ada transaksi untuk filter ini."}</p>}
+        {hasMore && <button type="button" className="master-load-more" disabled={loadingMore} onClick={() => void loadMoreSales()}>{loadingMore ? "Memuat…" : "Muat transaksi lainnya"}</button>}
       </section>
 
       <section className="right">
         {!detail && <p className="muted">Pilih transaksi untuk melihat struk.</p>}
         {detail && (
-          <div className="receipt">
+          <div className="receipt" ref={receiptRef}>
+            <ReceiptPrintBrand />
             <h3>Struk</h3>
             <p className="muted">
               {detail.invoiceNo} · {tanggal(detail.soldAt)}
               {detail.status === "void" && " · VOID"}
             </p>
+            {detail.customer && <p className="muted">Pelanggan: {detail.customer}</p>}
             {detail.items.map((l, i) => (
-              <div className="rline" key={i}>
+              <div className="rline receipt-item-row" key={i}>
                 <span>
-                  {l.name} × {l.qty} {l.unit}
+                  <b>{l.name}</b>
+                  <small className="receipt-item-meta">
+                    {l.qty} {l.unit} × {rupiah(l.unitPrice)}
+                    {Number(l.discount) > 0 ? ` · diskon ${rupiah(l.discount)}` : ""}
+                  </small>
                 </span>
                 <span>{rupiah(l.lineTotal)}</span>
               </div>
@@ -107,45 +222,62 @@ export function Riwayat({ me }: { me: Me }) {
                 <span>-{rupiah(detail.discount)}</span>
               </div>
             )}
-            <div className="rline">
+            <div className="rline receipt-total">
               <b>Total</b>
               <b>{rupiah(detail.total)}</b>
             </div>
             {detail.payments.map((p, i) => (
               <div className="rline" key={i}>
-                <span>Bayar ({p.method})</span>
+                <span>Bayar ({paymentMethodName(p.method)})</span>
                 <span>{rupiah(p.amount)}</span>
               </div>
             ))}
             {detail.dueDate && detail.status === "completed" && (
               <p className="muted">Jatuh tempo {detail.dueDate}</p>
             )}
+            <ReceiptPrintFooter />
+            <div className="receipt-actions print-controls">
+              <label className="print-width-control">Kertas
+                <select value={receiptPaperWidth} onChange={(event) => {
+                  const width = event.target.value as ReceiptPaperWidth;
+                  setReceiptPaperWidth(width);
+                  saveReceiptPaperWidth(width);
+                }}>
+                  <option value="58">58 mm</option>
+                  <option value="80">80 mm</option>
+                </select>
+              </label>
             <button
               type="button"
               onClick={() => {
                 const lines = [
                   `STRUK ${detail.invoiceNo}`,
                   `Waktu: ${tanggal(detail.soldAt)}${detail.status === "void" ? " [VOID]" : ""}`,
+                  ...(detail.customer ? [`Pelanggan: ${detail.customer}`] : []),
+                  `Metode: ${detail.payments.map((payment) => paymentMethodName(payment.method)).join(", ") || "Belum dibayar"}`,
                   "---",
-                  ...detail.items.map((l) => `${l.name} x ${l.qty} ${l.unit} = ${rupiah(l.lineTotal)}`),
+                  ...detail.items.map((l) => `${l.name}: ${l.qty} ${l.unit} x ${rupiah(l.unitPrice)}${Number(l.discount) > 0 ? ` (diskon ${rupiah(l.discount)})` : ""} = ${rupiah(l.lineTotal)}`),
                   "---",
                   `Subtotal: ${rupiah(detail.subtotal)}`,
                   ...(Number(detail.discount) > 0 ? [`Diskon: -${rupiah(detail.discount)}`] : []),
                   `Total: ${rupiah(detail.total)}`,
-                  ...detail.payments.map((p) => `Bayar (${p.method}): ${rupiah(p.amount)}`),
+                  ...detail.payments.map((p) => `Bayar (${paymentMethodName(p.method)}): ${rupiah(p.amount)}`),
                   ...(detail.dueDate && detail.status === "completed" ? [`Jatuh tempo: ${detail.dueDate}`] : []),
                 ];
-                navigator.clipboard?.writeText(lines.join("\n")).then(() => alert("Teks struk disalin ke clipboard.")).catch(() => {});
+                navigator.clipboard?.writeText(lines.join("\n"))
+                  .then(() => notifySuccess("Struk berhasil disalin"))
+                  .catch((err: unknown) => notifyError("Struk gagal disalin", err));
               }}
             >
               Salin Struk
             </button>
-            <button onClick={() => window.print()}>Cetak</button>
+            <button onClick={() => { notifySuccess("Membuka pratinjau cetak"); printReceipt(receiptRef.current, receiptPaperWidth); }}>Cetak</button>
             {canVoid && detail.status === "completed" && (
-              <button className="danger" disabled={busy} onClick={voidSale}>
+              <button className="danger" disabled={busy} onClick={() => { setVoidReason(""); setVoidDialogOpen(true); }}>
                 Void transaksi
               </button>
             )}
+            </div>
           </div>
         )}
       </section>
@@ -156,8 +288,9 @@ export function Riwayat({ me }: { me: Me }) {
 // ---------- Piutang + terima cicilan ----------
 export function Piutang() {
   const [rows, setRows] = useState<Receivable[]>([]);
+  const [filter, setFilter] = useState<ReceivableFilter>("all");
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [, setInfo] = useState("");
   const payIds = useRef<Record<string, string>>({});
 
   function load() {
@@ -179,13 +312,28 @@ export function Piutang() {
       });
       delete payIds.current[r.saleId];
       setInfo(`Pembayaran ${rupiah(amount)} untuk ${r.invoiceNo} tersimpan.`);
+      notifySuccess("Pembayaran piutang tersimpan", `${r.invoiceNo} · ${rupiah(amount)}`);
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Pembayaran piutang gagal", err);
     }
   }
 
-  const total = rows.reduce((n, r) => n + Number(r.outstanding), 0);
+  const today = localDateKey(new Date());
+  const filteredRows = rows.filter((row) => {
+    if (filter === "not-due") return row.dueDate !== null && row.dueDate > today;
+    if (filter === "due-today") return row.dueDate === today;
+    if (filter === "overdue") return row.dueDate !== null && row.dueDate < today;
+    if (filter === "no-date") return row.dueDate === null;
+    return true;
+  });
+  const overdue = rows.filter((row) => row.dueDate !== null && row.dueDate < today);
+  const notOverdue = rows.filter((row) => row.dueDate === null || row.dueDate >= today);
+  const overdue1to30 = overdue.filter((row) => overdueDays(row.dueDate!, today) <= 30);
+  const overdue31to60 = overdue.filter((row) => overdueDays(row.dueDate!, today) >= 31 && overdueDays(row.dueDate!, today) <= 60);
+  const overdueOver60 = overdue.filter((row) => overdueDays(row.dueDate!, today) > 60);
+  const total = outstandingTotal(rows);
 
   return (
     <div className="page single">
@@ -194,9 +342,24 @@ export function Piutang() {
           Piutang <span className="muted">total {rupiah(total)}</span>
         </h3>
         {error && <div className="error">{error}</div>}
-        {info && <p className="muted">{info}</p>}
+        <div className="receivable-summary-grid">
+          <div><span>Belum terlambat</span><b>{rupiah(outstandingTotal(notOverdue))}</b><small>{notOverdue.length} tagihan</small></div>
+          <div><span>Terlambat 1–30 hari</span><b>{rupiah(outstandingTotal(overdue1to30))}</b><small>{overdue1to30.length} tagihan</small></div>
+          <div><span>Terlambat 31–60 hari</span><b>{rupiah(outstandingTotal(overdue31to60))}</b><small>{overdue31to60.length} tagihan</small></div>
+          <div><span>Terlambat &gt;60 hari</span><b>{rupiah(outstandingTotal(overdueOver60))}</b><small>{overdueOver60.length} tagihan</small></div>
+        </div>
+        <label className="receivable-filter">Tampilkan
+          <select value={filter} onChange={(event) => setFilter(event.target.value as ReceivableFilter)}>
+            <option value="all">Semua piutang</option>
+            <option value="not-due">Belum jatuh tempo</option>
+            <option value="due-today">Jatuh tempo hari ini</option>
+            <option value="overdue">Terlambat</option>
+            <option value="no-date">Tanpa tanggal jatuh tempo</option>
+          </select>
+        </label>
         {!rows.length && <p className="muted">Tidak ada piutang.</p>}
-        {rows.map((r) => (
+        {!!rows.length && !filteredRows.length && <p className="muted">Tidak ada tagihan untuk filter ini.</p>}
+        {filteredRows.map((r) => (
           <PayRow key={r.saleId} r={r} onPay={pay} />
         ))}
       </section>
@@ -208,7 +371,7 @@ function PayRow({ r, onPay }: { r: Receivable; onPay: (r: Receivable, amount: st
   const [amount, setAmount] = useState(r.outstanding);
   const [method, setMethod] = useState("cash");
   const [busy, setBusy] = useState(false);
-  const telat = r.dueDate ? new Date(r.dueDate) < new Date(new Date().toDateString()) : false;
+  const telat = r.dueDate ? r.dueDate < localDateKey(new Date()) : false;
   // setelah cicilan, sisa berubah: isi ulang kolom bayar dengan sisa terbaru
   useEffect(() => setAmount(r.outstanding), [r.outstanding]);
 
@@ -250,557 +413,14 @@ function PayRow({ r, onPay }: { r: Receivable; onPay: (r: Receivable, amount: st
 // ---------- Stok: lihat + stok masuk/penyesuaian ----------
 type Warehouse = { id: string; code: string; name: string; address: string | null; isDefault: boolean; isActive: boolean };
 
-function formatConvertedQty(qtyBaseStr: string, product?: Product): string | null {
-  if (!product) return null;
-  const qtyBase = Number(qtyBaseStr);
-  if (!Number.isFinite(qtyBase) || qtyBase <= 0) return null;
-  const altUnit = product.units.find((u) => u.unit !== product.baseUnit && Number(u.conversion) > 1);
-  if (!altUnit) return null;
-  const factor = Number(altUnit.conversion);
-  if (!Number.isFinite(factor) || factor <= 0) return null;
-  const converted = qtyBase / factor;
-  return `${converted.toLocaleString("id-ID", { maximumFractionDigits: 2 })} ${altUnit.unit}`;
-}
-
-type StockMovementRow = {
-  id: string;
-  productId: string;
-  sku: string;
-  productName: string;
-  baseUnit: string;
-  warehouseId: string;
-  warehouseCode: string;
-  warehouseName: string;
-  qtyBase: string;
-  movementType: string;
-  refType: string | null;
-  refId: string | null;
-  note: string | null;
-  occurredAt: string;
-};
-
-const MOVEMENT_LABELS: Record<string, string> = {
-  opening: "Stok Awal",
-  purchase_in: "Pembelian",
-  sale_out: "Penjualan",
-  return_in: "Retur Masuk",
-  return_out: "Retur Keluar",
-  transfer_in: "Transfer Masuk",
-  transfer_out: "Transfer Keluar",
-  adjustment: "Penyesuaian",
-  opname: "Opname",
-  void_reversal: "Void / Batal",
-};
-
-export function Stok({ me }: { me: Me }) {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [warehouseId, setWarehouseId] = useState("");
-  const [stock, setStock] = useState<StockRow[]>([]);
-  const [filterQ, setFilterQ] = useState("");
-  const [productId, setProductId] = useState("");
-  const [unitId, setUnitId] = useState("");
-  const [qty, setQty] = useState("");
-  const [type, setType] = useState<"opening" | "adjustment">("adjustment");
-  const [adjDirection, setAdjDirection] = useState<"in" | "out">("in");
-  const [note, setNote] = useState("");
-  const [fromWh, setFromWh] = useState("");
-  const [toWh, setToWh] = useState("");
-  const [tfProductId, setTfProductId] = useState("");
-  const [tfUnitId, setTfUnitId] = useState("");
-  const [tfQty, setTfQty] = useState("");
-  const [tfNote, setTfNote] = useState("");
-  const [movements, setMovements] = useState<StockMovementRow[]>([]);
-  const [movProductId, setMovProductId] = useState("");
-  const [movWarehouseId, setMovWarehouseId] = useState("");
-  const [movType, setMovType] = useState("");
-  const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  function loadWarehouses() {
-    api<Warehouse[]>("/warehouses")
-      .then((ws) => {
-        setWarehouses(ws);
-        const def = ws.find((w) => w.isDefault) ?? ws[0];
-        if (def) {
-          setFromWh((prev) => prev || def.id);
-          const other = ws.find((w) => w.id !== def.id);
-          if (other) setToWh((prev) => prev || other.id);
-        }
-      })
-      .catch((err) => setError((err as Error).message));
-  }
-
-  function loadMovements(
-    prodId = movProductId,
-    whId = movWarehouseId,
-    mType = movType,
-  ) {
-    const params = new URLSearchParams({ limit: "80" });
-    if (prodId) params.set("productId", prodId);
-    if (whId) params.set("warehouseId", whId);
-    if (mType) params.set("type", mType);
-    api<StockMovementRow[]>(`/stock/movements?${params.toString()}`)
-      .then(setMovements)
-      .catch((err) => setError((err as Error).message));
-  }
-
-  function load(whFilter = warehouseId) {
-    const stockUrl = whFilter ? `/stock?warehouseId=${encodeURIComponent(whFilter)}` : "/stock";
-    Promise.all([api<Product[]>("/products?limit=100"), api<StockRow[]>(stockUrl)])
-      .then(([p, st]) => {
-        setProducts(p);
-        setStock(st);
-      })
-      .catch((err) => setError((err as Error).message));
-  }
-  useEffect(() => {
-    loadWarehouses();
-  }, []);
-  useEffect(() => {
-    loadMovements();
-  }, []);
-  useEffect(() => {
-    load(warehouseId);
-  }, [warehouseId]);
-
-  const product = products.find((p) => p.id === productId);
-  const stokProduk = stock.find((s) => s.sku === product?.sku);
-  const [sourceStock, setSourceStock] = useState<StockRow[]>([]);
-
-  useEffect(() => {
-    if (!fromWh) {
-      setSourceStock([]);
-      return;
-    }
-    if (fromWh === warehouseId) {
-      setSourceStock(stock);
-      return;
-    }
-    api<StockRow[]>(`/stock?warehouseId=${encodeURIComponent(fromWh)}`)
-      .then(setSourceStock)
-      .catch(() => setSourceStock([]));
-  }, [fromWh, warehouseId, stock]);
-
-  const tfProduct = products.find((p) => p.id === tfProductId);
-  const fromWhRow = tfProduct ? sourceStock.find((r) => r.sku === tfProduct.sku) : undefined;
-  const fromWhAvailableBase = Number(fromWhRow?.qtyBase ?? 0);
-  const tfSelectedUnit = tfProduct?.units.find((u) => u.id === tfUnitId);
-  const tfRequestedBase = Number(tfQty || 0) * Number(tfSelectedUnit?.conversion ?? 1);
-  const isOverStock = Boolean(fromWh && tfProductId && tfRequestedBase > fromWhAvailableBase);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setError("");
-    setInfo("");
-    setBusy(true);
-    try {
-      const rawQty = Math.abs(Number(qty));
-      const signedQty = type === "opening" ? rawQty : adjDirection === "out" ? -rawQty : rawQty;
-      const res = await api<{ stockAfter: string }>("/stock/adjustments", {
-        method: "POST",
-        body: JSON.stringify({
-          productUnitId: unitId,
-          qty: signedQty,
-          type,
-          note,
-          ...(warehouseId ? { warehouseId } : {}),
-        }),
-      });
-      setInfo(`Tersimpan. Stok sekarang ${res.stockAfter} ${product?.baseUnit ?? ""}.`);
-      setQty("");
-      setNote("");
-      load();
-      loadMovements();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (me.role === "cashier") return <div className="page single"><p className="muted">Stok hanya untuk gudang, admin, atau owner.</p></div>;
-
-  return (
-    <div className="page">
-      <section className="left">
-        <h3>Stok</h3>
-        {error && <div className="error">{error}</div>}
-        {info && <p className="muted">{info}</p>}
-        <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-          <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
-            <option value="">Semua Gudang</option>
-            {warehouses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.code} — {w.name}{w.isDefault ? " (Default)" : ""}
-              </option>
-            ))}
-          </select>
-          <input
-            placeholder="Filter SKU atau nama produk..."
-            value={filterQ}
-            onChange={(e) => setFilterQ(e.target.value)}
-          />
-        </div>
-        <table className="list">
-          <thead>
-            <tr>
-              <th>SKU</th>
-              <th>Produk</th>
-              <th className="num">Stok</th>
-            </tr>
-          </thead>
-          <tbody>
-            {stock
-              .filter((row) => {
-                const needle = filterQ.trim().toLowerCase();
-                if (!needle) return true;
-                return row.sku.toLowerCase().includes(needle) || row.name.toLowerCase().includes(needle);
-              })
-              .map((row) => (
-                <tr
-                  key={row.sku}
-                  className={product?.sku === row.sku ? "on" : ""}
-                  style={{ cursor: "pointer" }}
-                  onClick={() => {
-                    const matched = products.find((p) => p.sku === row.sku);
-                    if (matched) {
-                      const defUnitId = matched.units.find((u) => u.unit === matched.baseUnit)?.id ?? matched.units[0]?.id ?? "";
-                      setProductId(matched.id);
-                      setUnitId(defUnitId);
-                      setTfProductId(matched.id);
-                      setTfUnitId(defUnitId);
-                    }
-                  }}
-                >
-                  <td>{row.sku}</td>
-                  <td>{row.name}</td>
-                  <td className="num">
-                    {Number(row.qtyBase).toLocaleString("id-ID", { maximumFractionDigits: 4 })} {row.unit}
-                    {(() => {
-                      const converted = formatConvertedQty(row.qtyBase, products.find((p) => p.sku === row.sku));
-                      return converted ? <div className="muted" style={{ fontSize: "0.85em" }}>≈ {converted}</div> : null;
-                    })()}
-                  </td>
-                </tr>
-              ))}
-          </tbody>
-        </table>
-
-        <h3 style={{ marginTop: 24 }}>Riwayat Mutasi / Kartu Stok</h3>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-          <select
-            value={movProductId}
-            onChange={(e) => {
-              const nextProd = e.target.value;
-              setMovProductId(nextProd);
-              loadMovements(nextProd, movWarehouseId, movType);
-            }}
-          >
-            <option value="">Semua Produk</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.sku} — {p.name}
-              </option>
-            ))}
-          </select>
-          <select
-            value={movWarehouseId}
-            onChange={(e) => {
-              const nextWh = e.target.value;
-              setMovWarehouseId(nextWh);
-              loadMovements(movProductId, nextWh, movType);
-            }}
-          >
-            <option value="">Semua Gudang</option>
-            {warehouses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.code} — {w.name}
-              </option>
-            ))}
-          </select>
-          <select
-            value={movType}
-            onChange={(e) => {
-              const nextType = e.target.value;
-              setMovType(nextType);
-              loadMovements(movProductId, movWarehouseId, nextType);
-            }}
-          >
-            <option value="">Semua Jenis</option>
-            {Object.entries(MOVEMENT_LABELS).map(([k, lbl]) => (
-              <option key={k} value={k}>
-                {lbl}
-              </option>
-            ))}
-          </select>
-          <button type="button" onClick={() => loadMovements()}>
-            Muat Ulang
-          </button>
-        </div>
-
-        <table className="list">
-          <thead>
-            <tr>
-              <th>Waktu</th>
-              <th>Gudang</th>
-              <th>Produk</th>
-              <th>Jenis</th>
-              <th>Perubahan</th>
-              <th>Catatan</th>
-            </tr>
-          </thead>
-          <tbody>
-            {movements.map((m) => {
-              const num = Number(m.qtyBase);
-              const signedStr = `${num > 0 ? "+" : ""}${num.toLocaleString("id-ID", { maximumFractionDigits: 4 })} ${m.baseUnit}`;
-              return (
-                <tr key={m.id}>
-                  <td className="muted">
-                    {new Date(m.occurredAt).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" })}
-                  </td>
-                  <td><b>{m.warehouseCode}</b></td>
-                  <td>{m.sku} — {m.productName}</td>
-                  <td>{MOVEMENT_LABELS[m.movementType] ?? m.movementType}</td>
-                  <td><b>{signedStr}</b></td>
-                  <td className="muted">{m.note || (m.refType ? `${m.refType}` : "—")}</td>
-                </tr>
-              );
-            })}
-            {movements.length === 0 && (
-              <tr>
-                <td colSpan={6} className="muted">Belum ada data mutasi stok.</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </section>
-
-      <section className="right">
-        <h3>Stok masuk / penyesuaian</h3>
-        <form className="form" onSubmit={submit}>
-          <label>
-            Produk
-            <select
-              value={productId}
-              onChange={(e) => {
-                setProductId(e.target.value);
-                const p = products.find((x) => x.id === e.target.value);
-                setUnitId(p?.units.find((u) => u.unit === p.baseUnit)?.id ?? p?.units[0]?.id ?? "");
-              }}
-              required
-            >
-              <option value="">— pilih —</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.sku} · {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {product && (
-            <p className="muted">
-              stok sekarang {stokProduk ? Number(stokProduk.qtyBase).toLocaleString("id-ID", { maximumFractionDigits: 4 }) : 0}{" "}
-              {product.baseUnit}
-            </p>
-          )}
-          <label>
-            Satuan
-            <select value={unitId} onChange={(e) => setUnitId(e.target.value)} required disabled={!product}>
-              {(product?.units ?? []).map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.unit} (×{Number(u.conversion)} {product?.baseUnit})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Jenis
-            <select value={type} onChange={(e) => setType(e.target.value as "opening" | "adjustment")}>
-              <option value="adjustment">Penyesuaian (+ masuk, − keluar)</option>
-              <option value="opening">Stok awal (hanya +)</option>
-            </select>
-          </label>
-          {type === "adjustment" && (
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                type="button"
-                className={adjDirection === "in" ? "on" : ""}
-                onClick={() => setAdjDirection("in")}
-              >
-                + Stok Masuk
-              </button>
-              <button
-                type="button"
-                className={adjDirection === "out" ? "on" : ""}
-                onClick={() => setAdjDirection("out")}
-              >
-                − Rusak / Hilang
-              </button>
-            </div>
-          )}
-          <label>
-            Qty ({type === "opening" ? "stok awal" : adjDirection === "out" ? "jumlah keluar" : "jumlah masuk"})
-            <input
-              type="number"
-              step="0.0001"
-              min="0.0001"
-              value={qty}
-              onChange={(e) => setQty(e.target.value)}
-              required
-            />
-          </label>
-          <label>
-            Catatan
-            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="mis. kiriman supplier, barang pecah" required minLength={3} />
-          </label>
-          <label>
-            Gudang Target (opsional, kosong = default)
-            <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
-              <option value="">Gudang Default</option>
-              {warehouses
-                .filter((w) => w.isActive)
-                .map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.code} — {w.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <button className="pay" disabled={busy || !productId || !unitId || !Number(qty) || note.trim().length < 3}>
-            {busy ? "Menyimpan…" : "Simpan"}
-          </button>
-        </form>
-
-        <h3 style={{ marginTop: 20 }}>Transfer stok antar-gudang</h3>
-        <form
-          className="form"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setError("");
-            setInfo("");
-            setBusy(true);
-            try {
-              const res = await api<{ qtyBase: string; fromAfter: string; toAfter: string }>("/stock/transfers", {
-                method: "POST",
-                body: JSON.stringify({
-                  fromWarehouseId: fromWh,
-                  toWarehouseId: toWh,
-                  productUnitId: tfUnitId,
-                  qty: Number(tfQty),
-                  note: tfNote.trim() || undefined,
-                }),
-              });
-              setInfo(`Transfer ${res.qtyBase} sukses (asal: ${res.fromAfter}, tujuan: ${res.toAfter}).`);
-              setTfQty("");
-              setTfNote("");
-              load(warehouseId);
-            } catch (err) {
-              setError((err as Error).message);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <label>
-            Dari Gudang
-            <select value={fromWh} onChange={(e) => setFromWh(e.target.value)} required>
-              <option value="">— pilih —</option>
-              {warehouses
-                .filter((w) => w.isActive)
-                .map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.code} — {w.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <label>
-            Ke Gudang
-            <select value={toWh} onChange={(e) => setToWh(e.target.value)} required>
-              <option value="">— pilih —</option>
-              {warehouses
-                .filter((w) => w.isActive && w.id !== fromWh)
-                .map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.code} — {w.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <label>
-            Produk
-            <select
-              value={tfProductId}
-              onChange={(e) => {
-                setTfProductId(e.target.value);
-                const p = products.find((x) => x.id === e.target.value);
-                setTfUnitId(p?.units.find((u) => u.unit === p.baseUnit)?.id ?? p?.units[0]?.id ?? "");
-              }}
-              required
-            >
-              <option value="">— pilih —</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.sku} — {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Satuan &amp; Jumlah
-            <div style={{ display: "flex", gap: 8 }}>
-              <select value={tfUnitId} onChange={(e) => setTfUnitId(e.target.value)} required>
-                {(products.find((p) => p.id === tfProductId)?.units ?? []).map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.unit}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                step="any"
-                min="0.0001"
-                placeholder="0"
-                value={tfQty}
-                onChange={(e) => setTfQty(e.target.value)}
-                required
-              />
-            </div>
-          </label>
-          <label>
-            Catatan (opsional)
-            <input
-              placeholder="Contoh: Kirim stok ke cabang"
-              value={tfNote}
-              onChange={(e) => setTfNote(e.target.value)}
-            />
-          </label>
-          {fromWh && tfProductId && (
-            <div className="muted" style={{ fontSize: "0.9em" }}>
-              Stok gudang asal: <b>{fromWhAvailableBase.toLocaleString("id-ID", { maximumFractionDigits: 4 })} {tfProduct?.baseUnit ?? ""}</b>
-              {isOverStock && <span className="tag-late"> melebihi stok asal</span>}
-            </div>
-          )}
-          <button
-            className="pay"
-            disabled={busy || !fromWh || !toWh || fromWh === toWh || !tfProductId || !tfUnitId || !Number(tfQty) || isOverStock}
-          >
-            {busy ? "Memproses…" : "Transfer Stok"}
-          </button>
-        </form>
-      </section>
-    </div>
-  );
-}
-
 // =====================================================================
 // Master Data: Produk
 // =====================================================================
 
 export function MasterProduk() {
   const [products, setProducts] = useState<Product[]>([]);
+  const [productLocations, setProductLocations] = useState<StockLocation[]>([]);
+  const [productQuery, setProductQuery] = useState("");
   const [unitOptions, setUnitOptions] = useState<{ id: string; code: string; name: string }[]>([]);
   const [tierOptions, setTierOptions] = useState<Tier[]>([]);
   const [form, setForm] = useState<ProductForm>({
@@ -812,25 +432,37 @@ export function MasterProduk() {
     units: [],
   });
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadingProducts, setLoadingProducts] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSku, setEditSku] = useState("");
   const [editName, setEditName] = useState("");
   const [editMinStock, setEditMinStock] = useState(0);
+
+  const visibleProducts = products.filter((p) => {
+    const locationText = productLocations
+      .filter((location) => location.productId === p.id)
+      .map((location) => `${location.warehouseCode} ${location.warehouseName} ${location.location}`)
+      .join(" ");
+    return `${p.sku} ${p.name} ${locationText}`.toLocaleLowerCase().includes(productQuery.trim().toLocaleLowerCase());
+  });
 
   useEffect(() => {
     Promise.all([
       api<Product[]>("/products?limit=100"),
       api<{ id: string; code: string; name: string }[]>("/units"),
       api<Tier[]>("/price-tiers"),
+      api<StockLocation[]>("/stock/locations"),
     ])
-      .then(([p, u, t]) => {
+      .then(([p, u, t, locations]) => {
         setProducts(p);
         setUnitOptions(u);
         setTierOptions(t);
+        setProductLocations(locations);
       })
-      .catch((err) => setError((err as Error).message));
+      .catch((err) => setError((err as Error).message))
+      .finally(() => setLoadingProducts(false));
   }, []);
 
   function setFormField<K extends keyof ProductForm>(key: K, value: ProductForm[K]) {
@@ -853,6 +485,7 @@ export function MasterProduk() {
         { unit: "", conversion: 1, barcode: "", isDefaultSale: false, isDefaultPurchase: false, prices: [] },
       ],
     }));
+    notifySuccess("Baris satuan ditambahkan");
   }
 
   function removeUnit(index: number) {
@@ -861,6 +494,7 @@ export function MasterProduk() {
       next.splice(index, 1);
       return { ...prev, units: next };
     });
+    notifySuccess("Baris satuan dihapus");
   }
 
   function addPrice(unitIndex: number) {
@@ -872,6 +506,7 @@ export function MasterProduk() {
       };
       return { ...prev, units: next };
     });
+    notifySuccess("Baris harga ditambahkan");
   }
 
   function removePrice(unitIndex: number, priceIndex: number) {
@@ -883,6 +518,7 @@ export function MasterProduk() {
       };
       return { ...prev, units: next };
     });
+    notifySuccess("Baris harga dihapus");
   }
 
   function setUnitPriceField(unitIndex: number, priceIndex: number, key: "tier" | "minQty" | "price", value: string | number) {
@@ -960,11 +596,13 @@ export function MasterProduk() {
         body: JSON.stringify(form),
       });
       setInfo("Produk tersimpan.");
+      notifySuccess("Produk berhasil ditambahkan", form.name);
       setForm({ sku: "", name: "", baseUnit: "", minStock: 0, costPrice: 0, units: [] });
       const p = await api<Product[]>("/products?limit=100");
       setProducts(p);
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menambahkan produk", err);
     } finally {
       setBusy(false);
     }
@@ -991,9 +629,11 @@ export function MasterProduk() {
       });
       setEditingId(null);
       setInfo("Produk diperbarui.");
+      notifySuccess("Produk berhasil diperbarui", p.sku);
       await refreshProducts();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal memperbarui produk", err);
     } finally {
       setBusy(false);
     }
@@ -1010,9 +650,11 @@ export function MasterProduk() {
         body: JSON.stringify({ isActive: nextActive }),
       });
       setInfo(nextActive ? "Produk diaktifkan." : "Produk dinonaktifkan.");
+      notifySuccess(nextActive ? "Produk diaktifkan" : "Produk dinonaktifkan", p.sku);
       await refreshProducts();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Status produk gagal diperbarui", err);
     } finally {
       setBusy(false);
     }
@@ -1021,29 +663,39 @@ export function MasterProduk() {
   return (
     <div className="page">
       {error && <div className="error">{error}</div>}
-      {info && <p className="muted">{info}</p>}
 
       <section className="left">
         <h3>Daftar Produk</h3>
-        <table className="list">
+        <label className="master-search">
+          Cari produk
+          <input value={productQuery} onChange={(e) => setProductQuery(e.target.value)} placeholder="Nama atau SKU" />
+        </label>
+        <div className="master-table-wrap master-card-wrap" role="region" aria-label="Daftar produk" tabIndex={0}>
+        <table className="list master-card-table master-products-table">
           <thead>
             <tr>
               <th>SKU</th>
               <th>Nama</th>
+              <th>Lokasi barang</th>
               <th>Dasar</th>
               <th className="num">Satuan</th>
+              <th>Status</th>
               <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
-            {products.map((p) =>
+            {visibleProducts.map((p) =>
               editingId === p.id ? (
-                <tr key={p.id}>
-                  <td colSpan={5}>
-                    <form className="form" onSubmit={(e) => saveEditProduct(e, p)}>
+                <tr key={p.id} className="master-edit-row is-editing">
+                  <td colSpan={7}>
+                    <form className="form master-inline-edit" onSubmit={(e) => saveEditProduct(e, p)}>
+                      <div className="master-edit-heading">
+                        <span className="master-edit-mark">Mengedit produk</span>
+                        <strong><span className="master-sku-highlight">{p.sku}</span> · {p.name}</strong>
+                      </div>
                       <label>
                         SKU
-                        <input value={editSku} onChange={(e) => setEditSku(e.target.value)} required />
+                        <input autoFocus value={editSku} onChange={(e) => setEditSku(e.target.value)} required />
                       </label>
                       <label>
                         Nama Produk
@@ -1071,11 +723,24 @@ export function MasterProduk() {
                 </tr>
               ) : (
                 <tr key={p.id}>
-                  <td>{p.sku}</td>
-                  <td>{p.name}</td>
-                  <td>{p.baseUnit}</td>
-                  <td className="num">{p.units.length}</td>
-                  <td>
+                  <td data-label="SKU">{p.sku}</td>
+                  <td data-label="Nama">{p.name}</td>
+                  <td data-label="Lokasi barang">
+                    {(() => {
+                      const locations = productLocations.filter((location) => location.productId === p.id);
+                      return locations.length ? (
+                        <span className="product-location-index" title={locations.map((location) => `${location.warehouseCode}: ${location.location}`).join(" · ")}>
+                          {locations.slice(0, 2).map((location) => <span key={location.warehouseId}>⌖ {location.warehouseCode}: {location.location}</span>)}
+                          {locations.length > 2 && <small>+{locations.length - 2} gudang</small>}
+                        </span>
+                      ) : <span className="muted">Belum diatur</span>;
+                    })()}
+                  </td>
+                  <td data-label="Satuan dasar">{p.baseUnit}</td>
+                  <td className="num" data-label="Jumlah satuan">{p.units.length}</td>
+                  <td data-label="Status"><span className={`master-badge ${(p.isActive ?? true) ? "is-active" : "is-inactive"}`}>{(p.isActive ?? true) ? "Aktif" : "Nonaktif"}</span></td>
+                  <td data-label="">
+                    <div className="master-row-actions">
                     <button
                       type="button"
                       disabled={busy}
@@ -1093,13 +758,16 @@ export function MasterProduk() {
                     <button type="button" disabled={busy} onClick={() => toggleProductActive(p)}>
                       {(p.isActive ?? true) ? "Nonaktifkan" : "Aktifkan"}
                     </button>
+                    </div>
                   </td>
                 </tr>
               )
             )}
           </tbody>
         </table>
-        {!products.length && <p className="muted">Belum ada produk.</p>}
+        </div>
+        {!products.length && <p className="master-empty">{loadingProducts ? "Memuat produk…" : "Belum ada produk."}</p>}
+        {products.length > 0 && !visibleProducts.length && <p className="master-empty">Produk tidak ditemukan.</p>}
       </section>
 
       <section className="right">
@@ -1149,7 +817,10 @@ export function MasterProduk() {
             />
           </label>
 
-          <h4>Satuan & Harga Awal</h4>
+          <div className="master-section-heading">
+            <h4>Satuan &amp; Harga Awal</h4>
+            <p className="muted">Atur satuan jual/beli, konversi ke satuan dasar, dan harga awal setiap tingkat.</p>
+          </div>
           {form.units.map((unit, ui) => (
             <div key={ui} className="unit-row">
               <div className="unit-head">
@@ -1268,10 +939,12 @@ export function MasterProduk() {
 
 export function MasterHarga() {
   const [products, setProducts] = useState<Product[]>([]);
+  const [productsLoading, setProductsLoading] = useState(true);
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [selectedProductId, setSelectedProductId] = useState("");
+  const [productQuery, setProductQuery] = useState("");
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
   // Keyed by unitId only (UUID may contain dashes, so never split on "-")
   const [editedPrices, setEditedPrices] = useState<Map<string, { tier: string; minQty: number; price: number }[]>>(
@@ -1285,8 +958,14 @@ export function MasterHarga() {
   }, []);
 
   async function loadProducts() {
-    const p = await api<Product[]>("/products?limit=200");
-    setProducts(p);
+    try {
+      const p = await api<Product[]>("/products?limit=200");
+      setProducts(p);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setProductsLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -1294,6 +973,9 @@ export function MasterHarga() {
   }, []);
 
   const product = products.find((p) => p.id === selectedProductId);
+  const matchingProducts = products.filter((p) =>
+    `${p.sku} ${p.name}`.toLocaleLowerCase().includes(productQuery.trim().toLocaleLowerCase())
+  );
 
   useEffect(() => {
     if (!product) {
@@ -1314,25 +996,19 @@ export function MasterHarga() {
     setEditedPrices(m);
   }, [product]);
 
-  function getPrice(unitId: string, tier: string): { tier: string; minQty: number; price: number } | undefined {
-    return editedPrices.get(unitId)?.find((p) => p.tier === tier);
-  }
-
-  function setPriceValue(unitId: string, tier: string, key: "tier" | "minQty" | "price", value: string | number) {
+  function setPriceValue(unitId: string, priceIndex: number, key: "tier" | "minQty" | "price", value: string | number) {
     const arr = editedPrices.get(unitId) ?? [];
-    const idx = arr.findIndex((p) => p.tier === tier);
-    if (idx < 0) return;
-    const current = arr[idx];
+    const current = arr[priceIndex];
     if (!current) return;
     const next = new Map(editedPrices);
     const nextArr = [...arr];
     if (key === "tier") {
       const newTier = value as string;
       // Jika tier baru sudah ada di unit ini, skip (hindari duplikat)
-      if (nextArr.some((p, i) => i !== idx && p.tier === newTier)) return;
-      nextArr[idx] = { ...current, tier: newTier };
+      if (nextArr.some((p, i) => i !== priceIndex && p.tier === newTier)) return;
+      nextArr[priceIndex] = { ...current, tier: newTier };
     } else {
-      nextArr[idx] = { ...current, [key]: value };
+      nextArr[priceIndex] = { ...current, [key]: value };
     }
     next.set(unitId, nextArr);
     setEditedPrices(next);
@@ -1343,13 +1019,15 @@ export function MasterHarga() {
     const next = new Map(editedPrices);
     next.set(unitId, [...arr, { tier: "", minQty: 1, price: 0 }]);
     setEditedPrices(next);
+    notifySuccess("Tingkat harga ditambahkan");
   }
 
-  function removePrice(unitId: string, tier: string) {
+  function removePrice(unitId: string, priceIndex: number) {
     const arr = editedPrices.get(unitId) ?? [];
     const next = new Map(editedPrices);
-    next.set(unitId, arr.filter((p) => p.tier !== tier));
+    next.set(unitId, arr.filter((_, index) => index !== priceIndex));
     setEditedPrices(next);
+    notifySuccess("Tingkat harga dihapus");
   }
 
   async function savePrices() {
@@ -1369,45 +1047,91 @@ export function MasterHarga() {
         body: JSON.stringify({ prices }),
       });
       setInfo("Harga tersimpan.");
-      loadProducts();
+      notifySuccess("Harga produk berhasil disimpan", product.name);
+      await loadProducts();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menyimpan harga", err);
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <main>
+    <main className="master-price-layout">
       {error && <div className="error">{error}</div>}
-      {info && <p className="muted">{info}</p>}
 
       <section className="left">
-        <h3>Pilih Produk</h3>
-        <label>
-          Cari / pilih produk
-          <select
-            value={selectedProductId}
-            onChange={(e) => setSelectedProductId(e.target.value)}
-          >
-            <option value="">— pilih produk —</option>
-            {products.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.sku} · {p.name}
-              </option>
-            ))}
-          </select>
+        <div className="master-price-picker-head">
+          <span className="master-edit-mark">Master data</span>
+          <h3>Pilih Produk</h3>
+          <p className="muted">Cari nama atau SKU untuk mengatur harga jual per satuan dan tingkat pelanggan.</p>
+        </div>
+        <label className="master-search">
+          Cari produk berdasarkan nama atau SKU
+          <input
+            value={product ? `${product.sku} · ${product.name}` : productQuery}
+            readOnly={!!product}
+            onChange={(e) => {
+              setSelectedProductId("");
+              setProductQuery(e.target.value);
+            }}
+            placeholder="Mis. SMN-001 atau Semen"
+            role="combobox"
+            aria-expanded={!product && productQuery.trim().length > 0}
+            aria-controls="master-price-results"
+          />
         </label>
-        {!products.length && <p className="muted">Belum ada produk.</p>}
+        {product && (
+          <button type="button" className="master-change-product" onClick={() => {
+            setSelectedProductId("");
+            setProductQuery("");
+          }}>
+            Pilih produk lain
+          </button>
+        )}
+        {!product && productQuery.trim() && (
+          <div className="master-search-results" id="master-price-results" role="listbox" aria-label="Hasil pencarian produk">
+            {matchingProducts.slice(0, 8).map((p) => (
+              <button
+                type="button"
+                key={p.id}
+                role="option"
+                aria-selected={false}
+                onClick={() => {
+                  setSelectedProductId(p.id);
+                  setProductQuery("");
+                }}
+              >
+                <b>{p.sku}</b><span>{p.name}</span>
+              </button>
+            ))}
+            {!matchingProducts.length && <p className="master-empty">Produk tidak ditemukan.</p>}
+          </div>
+        )}
+        {!products.length && <p className="master-empty">{productsLoading ? "Memuat produk…" : "Belum ada produk."}</p>}
       </section>
 
       <section className="right">
         {!product ? (
-          <p className="muted">Pilih produk untuk mengedit harga.</p>
+          <div className="master-price-empty">
+            <span className="master-price-empty-icon" aria-hidden="true">Rp</span>
+            <h3>Harga Produk</h3>
+            <p className="muted">Pilih produk dari panel kiri untuk melihat dan mengubah harga per satuan.</p>
+          </div>
         ) : (
           <>
-            <h3>Ubah Harga: {product.name}</h3>
-            <p className="muted">SKU: {product.sku} · Dasar: {product.baseUnit}</p>
+            <div className="master-price-product-head">
+              <div>
+                <span className="master-edit-mark">Produk terpilih</span>
+                <h3>{product.name}</h3>
+              </div>
+              <div className="master-price-product-meta">
+                <span className="master-sku-highlight">{product.sku}</span>
+                <span className="muted">Satuan dasar: {product.baseUnit}</span>
+              </div>
+            </div>
+            <p className="muted master-price-hint">Atur harga minimum untuk setiap tingkat pelanggan. Harga berlaku mulai dari jumlah minimum yang ditentukan.</p>
             <form className="form" onSubmit={(e) => { e.preventDefault(); savePrices(); }}>
               {product.units.map((u) => {
                 const prices = editedPrices.get(u.id) ?? u.prices.map((pr) => ({
@@ -1420,72 +1144,68 @@ export function MasterHarga() {
                     <div className="unit-head">
                       <strong>{u.unit}</strong>
                       <span className="muted">(×{Number(u.conversion)} {product.baseUnit})</span>
-                      {u.isDefaultSale && <span className="tag-void">default jual</span>}
-                      {u.isDefaultPurchase && <span className="tag-void">default beli</span>}
+                      {u.isDefaultSale && <span className="master-badge is-default">Default jual</span>}
+                      {u.isDefaultPurchase && <span className="master-badge is-default">Default beli</span>}
                     </div>
-                    <table className="list">
-                      <thead>
-                        <tr>
-                          <th>Tingkat</th>
-                          <th className="num">Min Qty</th>
-                          <th className="num">Harga</th>
-                          <th />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {prices.length > 0 ? (
-                          prices.map((pr) => (
-                            <tr key={pr.tier}>
-                              <td>
-                                <select
-                                  value={pr.tier}
-                                  onChange={(e) => setPriceValue(u.id, pr.tier, "tier", e.target.value)}
-                                >
-                                  <option value="">— pilih —</option>
-                                  {tiers.map((t) => (
-                                    <option key={t.code} value={t.code}>{t.code}</option>
-                                  ))}
-                                </select>
-                              </td>
-                              <td className="num">
-                                <input
-                                  type="number"
-                                  min="1"
-                                  value={String(pr.minQty)}
-                                  onChange={(e) => setPriceValue(u.id, pr.tier, "minQty", Number(e.target.value) || 1)}
-                                />
-                              </td>
-                              <td className="num">
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="0.01"
-                                  value={String(pr.price)}
-                                  onChange={(e) => setPriceValue(u.id, pr.tier, "price", Number(e.target.value) || 0)}
-                                />
-                              </td>
-                              <td>
-                                <button type="button" onClick={() => removePrice(u.id, pr.tier)} className="danger small">
-                                  ×
-                                </button>
-                              </td>
-                            </tr>
-                          ))
-                        ) : (
-                          <tr>
-                            <td colSpan={4} className="muted">Belum ada harga.</td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                    <button type="button" onClick={() => addPrice(u.id)}>+ Harga</button>
+                    <div className="master-price-entries">
+                      {prices.map((pr, pi) => (
+                        <div className="master-price-entry" key={`${u.id}-${pi}`}>
+                          <div className="master-price-entry-head">
+                            <b>Harga {pi + 1}</b>
+                            <button
+                              type="button"
+                              className="danger small"
+                              aria-label={`Hapus harga ${pi + 1} untuk satuan ${u.unit}`}
+                              onClick={() => removePrice(u.id, pi)}
+                            >×</button>
+                          </div>
+                          <label>
+                            Tingkat pelanggan
+                            <select
+                              value={pr.tier}
+                              onChange={(e) => setPriceValue(u.id, pi, "tier", e.target.value)}
+                              required
+                            >
+                              <option value="">— pilih tingkat —</option>
+                              {tiers.map((t) => (
+                                <option key={t.code} value={t.code}>{t.code} · {t.name}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <div className="master-price-entry-fields">
+                            <label>
+                              Harga mulai qty
+                              <input
+                                type="number"
+                                min="1"
+                                value={String(pr.minQty)}
+                                onChange={(e) => setPriceValue(u.id, pi, "minQty", Number(e.target.value) || 1)}
+                                required
+                              />
+                            </label>
+                            <label>
+                              Harga per {u.unit} (Rp)
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={String(pr.price)}
+                                onChange={(e) => setPriceValue(u.id, pi, "price", Number(e.target.value) || 0)}
+                                required
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      ))}
+                      {!prices.length && <p className="master-empty">Belum ada harga untuk satuan ini.</p>}
+                    </div>
+                    <button type="button" className="master-add-price" onClick={() => addPrice(u.id)}>+ Tambah tingkat harga</button>
                   </div>
                 );
               })}
               <button
-                className="pay"
+                className="pay master-price-save"
                 disabled={busy}
-                onClick={(e) => { e.preventDefault(); savePrices(); }}
               >
                 {busy ? "Menyimpan…" : "Simpan Harga"}
               </button>
@@ -1503,6 +1223,11 @@ export function MasterHarga() {
 
 export function MasterPelanggan() {
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customersLoading, setCustomersLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMoreCustomers, setHasMoreCustomers] = useState(false);
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [customerStatus, setCustomerStatus] = useState<"active" | "inactive" | "all">("active");
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [form, setForm] = useState<CustomerForm>({
     name: "",
@@ -1520,25 +1245,56 @@ export function MasterPelanggan() {
     paymentTermDays: 0,
   });
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+  const customerRequestId = useRef(0);
+
+  const customerPageSize = 50;
+
+  async function loadCustomerPage(offset = 0, append = false) {
+    const requestId = ++customerRequestId.current;
+    if (append) setLoadingMore(true);
+    else setCustomersLoading(true);
+    setError("");
+    const params = new URLSearchParams({
+      q: customerQuery.trim(),
+      status: customerStatus,
+      limit: String(customerPageSize),
+      offset: String(offset),
+    });
+    try {
+      const result = await api<Customer[]>(`/customers?${params.toString()}`);
+      if (requestId !== customerRequestId.current) return;
+      setCustomers((current) => append ? [...current, ...result] : result);
+      setHasMoreCustomers(result.length === customerPageSize);
+    } catch (err) {
+      if (requestId === customerRequestId.current) setError((err as Error).message);
+    } finally {
+      if (requestId === customerRequestId.current) {
+        setCustomersLoading(false);
+        setLoadingMore(false);
+      }
+    }
+  }
 
   async function refreshCustomers() {
-    const c = await api<Customer[]>("/customers");
-    setCustomers(c);
+    await loadCustomerPage();
   }
 
   useEffect(() => {
-    Promise.all([
-      api<Customer[]>("/customers"),
-      api<Tier[]>("/price-tiers"),
-    ])
-      .then(([c, t]) => {
-        setCustomers(c);
-        setTiers(t);
-      })
+    api<Tier[]>("/price-tiers")
+      .then(setTiers)
       .catch((err) => setError((err as Error).message));
   }, []);
+
+  useEffect(() => {
+    customerRequestId.current += 1;
+    setCustomers([]);
+    setHasMoreCustomers(false);
+    setCustomersLoading(true);
+    const timer = setTimeout(() => void loadCustomerPage(), 180);
+    return () => clearTimeout(timer);
+  }, [customerQuery, customerStatus]);
 
   function setFormField<K extends keyof CustomerForm>(key: K, value: CustomerForm[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -1575,9 +1331,11 @@ export function MasterPelanggan() {
       });
       setEditingId(null);
       setInfo("Pelanggan diperbarui.");
+      notifySuccess("Pelanggan berhasil diperbarui", editForm.name);
       await refreshCustomers();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal memperbarui pelanggan", err);
     } finally {
       setBusy(false);
     }
@@ -1600,10 +1358,33 @@ export function MasterPelanggan() {
         }),
       });
       setInfo("Pelanggan tersimpan.");
+      notifySuccess("Pelanggan berhasil ditambahkan", form.name);
       setForm({ name: "", phone: "", tier: "", creditLimit: 0, paymentTermDays: 0 });
       await refreshCustomers();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menambahkan pelanggan", err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleCustomerActive(customer: Customer) {
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const nextActive = customer.isActive === false;
+      await api(`/customers/${customer.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      setInfo(nextActive ? `${customer.name} diaktifkan kembali.` : `${customer.name} dinonaktifkan. Riwayat transaksi tetap tersimpan.`);
+      notifySuccess(nextActive ? "Pelanggan diaktifkan kembali" : "Pelanggan dinonaktifkan", customer.name);
+      await refreshCustomers();
+    } catch (err) {
+      setError((err as Error).message);
+      notifyError("Status pelanggan gagal diperbarui", err);
     } finally {
       setBusy(false);
     }
@@ -1612,11 +1393,31 @@ export function MasterPelanggan() {
   return (
     <div className="page">
       {error && <div className="error">{error}</div>}
-      {info && <p className="muted">{info}</p>}
 
       <section className="left">
         <h3>Daftar Pelanggan</h3>
-        <table className="list">
+        <div className="master-customer-toolbar">
+          <label className="master-search">
+            Cari nama atau telepon
+            <input
+              type="search"
+              value={customerQuery}
+              onChange={(e) => setCustomerQuery(e.target.value)}
+              placeholder="Nama / nomor telepon"
+            />
+          </label>
+          <label className="master-search">
+            Status pelanggan
+            <select value={customerStatus} onChange={(e) => setCustomerStatus(e.target.value as typeof customerStatus)}>
+              <option value="active">Aktif</option>
+              <option value="inactive">Nonaktif</option>
+              <option value="all">Semua status</option>
+            </select>
+          </label>
+        </div>
+        <p className="master-customer-note">Pelanggan nonaktif tidak muncul di kasir. Riwayat transaksi tetap tersimpan.</p>
+        <div className="master-table-wrap master-card-wrap" role="region" aria-label="Daftar pelanggan" tabIndex={0}>
+        <table className="list master-card-table">
           <thead>
             <tr>
               <th>Nama</th>
@@ -1624,14 +1425,15 @@ export function MasterPelanggan() {
               <th>Tingkat</th>
               <th className="num">Limit Piutang</th>
               <th className="num">Tempo (hari)</th>
+              <th>Status</th>
               <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
             {customers.map((c) => (
               editingId === c.id ? (
-                <tr key={c.id}>
-                  <td colSpan={6}>
+                <tr key={c.id} className="master-edit-row">
+                  <td colSpan={7}>
                     <form className="form" onSubmit={(e) => saveEdit(e, c.id)}>
                       <label>
                         Nama
@@ -1682,22 +1484,37 @@ export function MasterPelanggan() {
                 </tr>
               ) : (
                 <tr key={c.id}>
-                  <td>{c.name}</td>
-                  <td>{c.phone ?? "—"}</td>
-                  <td>{c.tier ?? "—"}</td>
-                  <td className="num">{rupiah(c.creditLimit)}</td>
-                  <td className="num">{c.paymentTermDays}</td>
-                  <td>
-                    <button type="button" disabled={busy} onClick={() => startEdit(c)}>
-                      Edit
-                    </button>
+                  <td data-label="Nama">{c.name}</td>
+                  <td data-label="Telepon">{c.phone ?? "—"}</td>
+                  <td data-label="Tingkat harga">{c.tier ? <span className="master-badge is-default">{c.tier}</span> : "—"}</td>
+                  <td className="num" data-label="Limit piutang">{rupiah(c.creditLimit)}</td>
+                  <td className="num" data-label="Tempo">{c.paymentTermDays} hari</td>
+                  <td data-label="Status"><span className={`master-badge ${c.isActive === false ? "is-inactive" : "is-active"}`}>{c.isActive === false ? "Nonaktif" : "Aktif"}</span></td>
+                  <td data-label="">
+                    <div className="master-row-actions">
+                      <button type="button" disabled={busy} onClick={() => startEdit(c)}>Edit</button>
+                      <button
+                        type="button"
+                        className={c.isActive === false ? "" : "danger"}
+                        disabled={busy}
+                        onClick={() => void toggleCustomerActive(c)}
+                      >
+                        {c.isActive === false ? "Aktifkan" : "Nonaktifkan"}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               )
             ))}
           </tbody>
         </table>
-        {!customers.length && <p className="muted">Belum ada pelanggan.</p>}
+        </div>
+        {!customers.length && <p className="master-empty">{customersLoading ? "Memuat pelanggan…" : customerQuery.trim() ? "Tidak ada pelanggan yang cocok dengan pencarian." : "Belum ada pelanggan untuk status ini."}</p>}
+        {hasMoreCustomers && (
+          <button type="button" className="master-load-more" disabled={loadingMore} onClick={() => void loadCustomerPage(customers.length, true)}>
+            {loadingMore ? "Memuat…" : "Muat 50 pelanggan berikutnya"}
+          </button>
+        )}
       </section>
 
       <section className="right">
@@ -1754,6 +1571,7 @@ export function MasterPelanggan() {
 
 export function MasterUser() {
   const [users, setUsers] = useState<User[]>([]);
+  const [usersLoading, setUsersLoading] = useState(true);
   const [form, setForm] = useState<UserForm>({
     email: "",
     name: "",
@@ -1764,8 +1582,15 @@ export function MasterUser() {
   const [editName, setEditName] = useState("");
   const [editRole, setEditRole] = useState<UserForm["role"]>("cashier");
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [userQuery, setUserQuery] = useState("");
+  const [userStatus, setUserStatus] = useState<"active" | "inactive" | "all">("active");
+  const visibleUsers = users.filter((user) => {
+    const query = userQuery.trim().toLocaleLowerCase();
+    return (!query || `${user.name} ${user.email} ${user.role}`.toLocaleLowerCase().includes(query)) &&
+      (userStatus === "all" || user.is_active === (userStatus === "active"));
+  });
 
   async function refreshUsers() {
     const u = await api<User[]>("/users");
@@ -1773,7 +1598,9 @@ export function MasterUser() {
   }
 
   useEffect(() => {
-    refreshUsers().catch((err) => setError((err as Error).message));
+    refreshUsers()
+      .catch((err) => setError((err as Error).message))
+      .finally(() => setUsersLoading(false));
   }, []);
 
   function setFormField<K extends keyof UserForm>(key: K, value: UserForm[K]) {
@@ -1800,9 +1627,11 @@ export function MasterUser() {
       });
       setEditingId(null);
       setInfo("Akun diperbarui.");
+      notifySuccess("Akun berhasil diperbarui", editName);
       await refreshUsers();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal memperbarui akun", err);
     } finally {
       setBusy(false);
     }
@@ -1818,9 +1647,11 @@ export function MasterUser() {
         body: JSON.stringify({ is_active: !u.is_active }),
       });
       setInfo(!u.is_active ? "Akun diaktifkan." : "Akun dinonaktifkan.");
+      notifySuccess(!u.is_active ? "Akun diaktifkan" : "Akun dinonaktifkan", u.name);
       await refreshUsers();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Status akun gagal diperbarui", err);
     } finally {
       setBusy(false);
     }
@@ -1837,10 +1668,12 @@ export function MasterUser() {
         body: JSON.stringify(form),
       });
       setInfo("Akun tersimpan.");
+      notifySuccess("Akun berhasil ditambahkan", form.name);
       setForm({ email: "", name: "", password: "", role: "cashier" });
       await refreshUsers();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menambahkan akun", err);
     } finally {
       setBusy(false);
     }
@@ -1849,11 +1682,15 @@ export function MasterUser() {
   return (
     <div className="page">
       {error && <div className="error">{error}</div>}
-      {info && <p className="muted">{info}</p>}
 
       <section className="left">
         <h3>Daftar Akun</h3>
-        <table className="list">
+        <div className="master-customer-toolbar">
+          <label className="master-search">Cari akun<input type="search" value={userQuery} onChange={(e) => setUserQuery(e.target.value)} placeholder="Nama, email, atau role" /></label>
+          <label className="master-search">Status akun<select value={userStatus} onChange={(e) => setUserStatus(e.target.value as typeof userStatus)}><option value="active">Aktif</option><option value="inactive">Nonaktif</option><option value="all">Semua status</option></select></label>
+        </div>
+        <div className="master-table-wrap master-card-wrap" role="region" aria-label="Daftar akun" tabIndex={0}>
+        <table className="list master-card-table">
           <thead>
             <tr>
               <th>Nama</th>
@@ -1864,9 +1701,9 @@ export function MasterUser() {
             </tr>
           </thead>
           <tbody>
-            {users.map((u) => (
+            {visibleUsers.map((u) => (
               editingId === u.id ? (
-                <tr key={u.id}>
+                <tr key={u.id} className="master-edit-row">
                   <td colSpan={5}>
                     <form className="form" onSubmit={(e) => saveUser(e, u.id)}>
                       <label>
@@ -1895,24 +1732,27 @@ export function MasterUser() {
                 </tr>
               ) : (
                 <tr key={u.id}>
-                  <td>{u.name}</td>
-                  <td>{u.email}</td>
-                  <td>{u.role}</td>
-                  <td>{u.is_active ? "Ya" : "Tidak"}</td>
-                  <td>
+                  <td data-label="Nama">{u.name}</td>
+                  <td data-label="Email">{u.email}</td>
+                  <td data-label="Peran">{u.role}</td>
+                  <td data-label="Status"><span className={`master-badge ${u.is_active ? "is-active" : "is-inactive"}`}>{u.is_active ? "Aktif" : "Nonaktif"}</span></td>
+                  <td data-label="">
+                    <div className="master-row-actions">
                     <button type="button" disabled={busy} onClick={() => startEdit(u)}>
                       Edit
                     </button>
                     <button type="button" disabled={busy} onClick={() => toggleActive(u)}>
                       {u.is_active ? "Nonaktifkan" : "Aktifkan"}
                     </button>
+                    </div>
                   </td>
                 </tr>
               )
             ))}
           </tbody>
         </table>
-        {!users.length && <p className="muted">Belum ada akun.</p>}
+        </div>
+        {!visibleUsers.length && <p className="master-empty">{usersLoading ? "Memuat akun…" : userQuery.trim() ? "Tidak ada akun yang cocok." : "Tidak ada akun untuk status ini."}</p>}
       </section>
 
       <section className="right">
@@ -1954,6 +1794,7 @@ export function MasterUser() {
 
 function MasterGudang() {
   const [rows, setRows] = useState<Warehouse[]>([]);
+  const [warehousesLoading, setWarehousesLoading] = useState(true);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
@@ -1962,13 +1803,21 @@ function MasterGudang() {
   const [editName, setEditName] = useState("");
   const [editAddress, setEditAddress] = useState("");
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [warehouseQuery, setWarehouseQuery] = useState("");
+  const [warehouseStatus, setWarehouseStatus] = useState<"active" | "inactive" | "all">("active");
+  const visibleWarehouses = rows.filter((warehouse) => {
+    const query = warehouseQuery.trim().toLocaleLowerCase();
+    return (!query || `${warehouse.code} ${warehouse.name} ${warehouse.address ?? ""}`.toLocaleLowerCase().includes(query)) &&
+      (warehouseStatus === "all" || warehouse.isActive === (warehouseStatus === "active"));
+  });
 
   function load() {
     api<Warehouse[]>("/warehouses")
       .then(setRows)
-      .catch((err) => setError((err as Error).message));
+      .catch((err) => setError((err as Error).message))
+      .finally(() => setWarehousesLoading(false));
   }
   useEffect(load, []);
 
@@ -1988,6 +1837,7 @@ function MasterGudang() {
         }),
       });
       setInfo(`Gudang ${created.code} — ${created.name} ditambahkan.`);
+      notifySuccess("Gudang berhasil ditambahkan", `${created.code} · ${created.name}`);
       setCode("");
       setName("");
       setAddress("");
@@ -1995,6 +1845,7 @@ function MasterGudang() {
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal menambahkan gudang", err);
     } finally {
       setBusy(false);
     }
@@ -2009,9 +1860,11 @@ function MasterGudang() {
         method: "PATCH",
       });
       setInfo(`Gudang default diubah ke ${updated.code} — ${updated.name}.`);
+      notifySuccess("Gudang default diperbarui", `${updated.code} · ${updated.name}`);
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal mengubah gudang default", err);
     } finally {
       setBusy(false);
     }
@@ -2040,10 +1893,12 @@ function MasterGudang() {
         }),
       });
       setInfo(`Gudang ${updated.code} diperbarui.`);
+      notifySuccess("Gudang berhasil diperbarui", updated.code);
       setEditingId(null);
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Gagal memperbarui gudang", err);
     } finally {
       setBusy(false);
     }
@@ -2060,22 +1915,30 @@ function MasterGudang() {
         body: JSON.stringify({ isActive: nextActive }),
       });
       setInfo(`Gudang ${updated.code} kini ${updated.isActive ? "aktif" : "nonaktif"}.`);
+      notifySuccess(updated.isActive ? "Gudang diaktifkan" : "Gudang dinonaktifkan", updated.code);
       if (editingId === w.id && !nextActive) setEditingId(null);
       load();
     } catch (err) {
       setError((err as Error).message);
+      notifyError("Status gudang gagal diperbarui", err);
     } finally {
       setBusy(false);
     }
   }
+
+  const editingWarehouse = rows.find((w) => w.id === editingId);
 
   return (
     <div className="page">
       <section className="left">
         <h3>Daftar Gudang</h3>
         {error && <div className="error">{error}</div>}
-        {info && <p className="muted">{info}</p>}
-        <table className="list">
+        <div className="master-customer-toolbar">
+          <label className="master-search">Cari gudang<input type="search" value={warehouseQuery} onChange={(e) => setWarehouseQuery(e.target.value)} placeholder="Kode, nama, atau alamat" /></label>
+          <label className="master-search">Status gudang<select value={warehouseStatus} onChange={(e) => setWarehouseStatus(e.target.value as typeof warehouseStatus)}><option value="active">Aktif</option><option value="inactive">Nonaktif</option><option value="all">Semua status</option></select></label>
+        </div>
+        <div className="master-table-wrap master-card-wrap" role="region" aria-label="Daftar gudang" tabIndex={0}>
+        <table className="list master-card-table">
           <thead>
             <tr>
               <th>Kode</th>
@@ -2086,16 +1949,18 @@ function MasterGudang() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((w) => (
+            {visibleWarehouses.map((w) => (
               <tr key={w.id}>
-                <td><b>{w.code}</b></td>
-                <td>{w.name}</td>
-                <td className="muted">{w.address || "—"}</td>
-                <td>
-                  {w.isDefault ? "Default" : w.isActive ? "Aktif" : "Nonaktif"}
+                <td data-label="Kode"><b>{w.code}</b></td>
+                <td data-label="Nama">{w.name}</td>
+                <td className="muted" data-label="Alamat">{w.address || "—"}</td>
+                <td data-label="Status">
+                  <span className={`master-badge ${w.isDefault ? "is-default" : w.isActive ? "is-active" : "is-inactive"}`}>
+                    {w.isDefault ? "Default" : w.isActive ? "Aktif" : "Nonaktif"}
+                  </span>
                 </td>
-                <td>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <td data-label="">
+                  <div className="master-row-actions">
                     <button type="button" disabled={busy} onClick={() => startEdit(w)}>
                       Edit
                     </button>
@@ -2115,6 +1980,8 @@ function MasterGudang() {
             ))}
           </tbody>
         </table>
+        </div>
+        {!visibleWarehouses.length && <p className="master-empty">{warehousesLoading ? "Memuat gudang…" : warehouseQuery.trim() ? "Tidak ada gudang yang cocok." : "Tidak ada gudang untuk status ini."}</p>}
       </section>
 
       <section className="right">
@@ -2163,8 +2030,8 @@ function MasterGudang() {
         </form>
       
         {editingId && (
-          <form className="form" onSubmit={saveEdit} style={{ marginTop: 18 }}>
-            <h4>Edit Gudang</h4>
+          <form className="form master-edit-form" onSubmit={saveEdit}>
+            <h4>Edit Gudang · {editingWarehouse ? `${editingWarehouse.code} — ${editingWarehouse.name}` : ""}</h4>
             <label>
               Nama Gudang
               <input
@@ -2182,7 +2049,7 @@ function MasterGudang() {
                 maxLength={250}
               />
             </label>
-            <div style={{ display: "flex", gap: 8 }}>
+            <div className="master-form-actions">
               <button className="pay" disabled={busy || editName.trim().length < 2}>
                 {busy ? "Menyimpan…" : "Simpan Perubahan"}
               </button>
@@ -2199,6 +2066,7 @@ function MasterGudang() {
 
 export function Master({ me }: { me: Me }) {
   const [tab, setTab] = useState<"produk" | "harga" | "pelanggan" | "gudang" | "user">("produk");
+  const [visited, setVisited] = useState<Set<string>>(() => new Set(["produk"]));
 
   const tabs: [string, string][] = [
     ["produk", "Produk"],
@@ -2209,24 +2077,32 @@ export function Master({ me }: { me: Me }) {
   ];
 
   return (
-    <div>
-      <nav className="sub-tabs">
+    <div className="master">
+      <nav className="sub-tabs" aria-label="Master data">
         {tabs.map(([id, label]) => (
           <button
             key={id}
+            type="button"
             className={tab === id ? "on" : ""}
-            onClick={() => setTab(id as "produk" | "harga" | "pelanggan" | "gudang" | "user")}
+            aria-current={tab === id ? "page" : undefined}
+            onClick={() => {
+              const next = id as "produk" | "harga" | "pelanggan" | "gudang" | "user";
+              setTab(next);
+              setVisited((previous) => new Set(previous).add(next));
+            }}
           >
             {label}
           </button>
         ))}
       </nav>
 
-      {tab === "produk" && <MasterProduk />}
-      {tab === "harga" && <MasterHarga />}
-      {tab === "pelanggan" && <MasterPelanggan />}
-      {tab === "gudang" && <MasterGudang />}
-      {tab === "user" && <MasterUser />}
+      <div className="master-content">
+        {visited.has("produk") && <div className={`master-tab-panel ${tab === "produk" ? "is-active" : ""}`} hidden={tab !== "produk"}><MasterProduk /></div>}
+        {visited.has("harga") && <div className={`master-tab-panel ${tab === "harga" ? "is-active" : ""}`} hidden={tab !== "harga"}><MasterHarga /></div>}
+        {visited.has("pelanggan") && <div className={`master-tab-panel ${tab === "pelanggan" ? "is-active" : ""}`} hidden={tab !== "pelanggan"}><MasterPelanggan /></div>}
+        {visited.has("gudang") && <div className={`master-tab-panel ${tab === "gudang" ? "is-active" : ""}`} hidden={tab !== "gudang"}><MasterGudang /></div>}
+        {visited.has("user") && <div className={`master-tab-panel ${tab === "user" ? "is-active" : ""}`} hidden={tab !== "user"}><MasterUser /></div>}
+      </div>
     </div>
   );
 }

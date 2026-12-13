@@ -50,4 +50,13 @@ export interface DB extends SalesTables {
     min_qty: Numeric;
     price: Numeric;
   };
+  product_warehouse_locations: {
+    id: Id;
+    tenant_id: string;
+    product_id: string;
+    warehouse_id: string;
+    location: string;
+    created_at: Generated<Date>;
+    updated_at: Generated<Date>;
+  };
 }

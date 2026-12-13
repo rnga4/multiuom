@@ -14,6 +14,7 @@ const customerBody = z.object({
 });
 const listQuery = z.object({
   q: z.string().trim().max(100).default(""),
+  status: z.enum(["active", "inactive", "all"]).default("active"),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(100000).default(0),
 });
@@ -33,28 +34,46 @@ export async function customerRoutes(app: FastifyInstance) {
   app.get("/customers", async (req, reply) => {
     const query = listQuery.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
-    const { q, limit, offset } = query.data;
+    const { q, status, limit, offset } = query.data;
+    if (status !== "active" && req.user.role !== "owner" && req.user.role !== "admin") {
+      return reply.code(403).send({ error: "forbidden" });
+    }
     const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-    return withTenant(req.user.tid, (trx) =>
-      trx
+    return withTenant(req.user.tid, async (trx) => {
+      let customers = trx
         .selectFrom("customers")
         .leftJoin("price_tiers", "price_tiers.id", "customers.price_tier_id")
-        .select(["customers.id", "customers.name", "customers.phone", "customers.credit_limit as creditLimit", "customers.payment_term_days as paymentTermDays", "price_tiers.code as tier"])
-        .where("customers.is_active", "=", true)
-        .where("customers.name", "ilike", like)
+        .select([
+          "customers.id",
+          "customers.name",
+          "customers.phone",
+          "customers.credit_limit as creditLimit",
+          "customers.payment_term_days as paymentTermDays",
+          "customers.is_active as isActive",
+          "price_tiers.code as tier",
+        ])
+        .where((eb) => eb.or([
+          eb("customers.name", "ilike", like),
+          eb("customers.phone", "ilike", like),
+        ]))
         .orderBy("customers.name")
-        .limit(limit)
-        .offset(offset)
-        .execute(),
-    );
+        .orderBy("customers.id");
+
+      if (status === "active") customers = customers.where("customers.is_active", "=", true);
+      if (status === "inactive") customers = customers.where("customers.is_active", "=", false);
+      return customers.limit(limit).offset(offset).execute();
+    });
   });
 
   // limit piutang = keputusan uang, jadi hanya owner/admin
   app.post("/customers", async (req, reply) => {
-    if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
+    if (req.user.role !== "owner" && req.user.role !== "admin" && req.user.role !== "cashier") return reply.code(403).send({ error: "forbidden" });
     const parsed = customerBody.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: "input tidak valid" });
     const b = parsed.data;
+    if (req.user.role === "cashier" && (b.tier !== "ECER" || b.creditLimit !== 0 || b.paymentTermDays !== 0)) {
+      return reply.code(403).send({ error: "kasir hanya dapat menambahkan pelanggan ecer tanpa limit piutang" });
+    }
     const tenant_id = req.user.tid;
 
     const row = await withTenant(tenant_id, async (trx) => {
