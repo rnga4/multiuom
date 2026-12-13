@@ -131,6 +131,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   });
   useEffect(() => saveSessionDraft(menuDraftKey, tab), [menuDraftKey, tab]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
   const kasirVisited = useRef(false);
   const pembelianVisited = useRef(false);
   const stokVisited = useRef(false);
@@ -140,22 +141,41 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   if (tab === "stok") stokVisited.current = true;
   if (tab === "master") masterVisited.current = true;
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    function closeOnPointerDown(event: PointerEvent) {
+      if (event.target instanceof Node && !headerRef.current?.contains(event.target)) setMenuOpen(false);
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOnPointerDown);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnPointerDown);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [menuOpen]);
+
   return (
     <div className="app">
-      <header>
+      <header ref={headerRef}>
         <div className="header-brand">
-          <button
-            type="button"
-            className="menu-toggle"
-            aria-label={menuOpen ? "Tutup menu navigasi" : "Buka menu navigasi"}
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((o) => !o)}
-          >
-            {menuOpen ? "✕" : "☰"}
-          </button>
+          {tabs.length > 1 && (
+            <button
+              type="button"
+              className="menu-toggle"
+              aria-label={menuOpen ? "Tutup menu navigasi" : "Buka menu navigasi"}
+              aria-controls="primary-navigation"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? "✕" : "☰"}
+            </button>
+          )}
           <strong>{tabs.find(([id]) => id === tab)?.[1] ?? "Kasir"}</strong>
         </div>
-        <nav className={menuOpen ? "nav-pills open" : "nav-pills"} aria-label="Navigasi utama">
+        <nav id="primary-navigation" className={menuOpen ? "nav-pills open" : "nav-pills"} aria-label="Navigasi utama" aria-hidden={!menuOpen}>
           {tabs.map(([id, label]) => (
             <button
               type="button"
