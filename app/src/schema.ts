@@ -1,4 +1,5 @@
 import type { ColumnType, Generated } from "kysely";
+import type { SalesTables } from "./schema-sales.js";
 
 export type Role = "owner" | "admin" | "cashier" | "warehouse";
 
@@ -6,7 +7,7 @@ type Id = Generated<string>;
 /** numeric Postgres dibaca sebagai string supaya presisi uang tidak hilang */
 type Numeric = ColumnType<string, number, number>;
 
-export interface DB {
+export interface DB extends SalesTables {
   tenants: { id: string; status: "trial" | "active" | "suspended" | "closed" };
   users: {
     id: Id;
@@ -25,6 +26,7 @@ export interface DB {
     sku: string;
     name: string;
     base_unit_id: string;
+    track_stock: Generated<boolean>;
     min_stock: Numeric;
     cost_price: Numeric;
     is_active: Generated<boolean>;

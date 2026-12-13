@@ -5,6 +5,7 @@ import { sql } from "kysely";
 import { authRoutes } from "./auth.js";
 import { db } from "./db.js";
 import { productRoutes } from "./products.js";
+import { salesRoutes } from "./sales.js";
 
 const secret = process.env.JWT_SECRET;
 if (!secret || secret.length < 32) throw new Error("JWT_SECRET minimal 32 karakter");
@@ -14,6 +15,7 @@ await app.register(rateLimit, { global: false });
 await app.register(jwt, { secret });
 await app.register(authRoutes);
 await app.register(productRoutes);
+await app.register(salesRoutes);
 
 app.get("/health", async () => {
   await sql`select 1`.execute(db);
