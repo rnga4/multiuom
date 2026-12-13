@@ -877,3 +877,23 @@ button.pill.on {
     max-height: 240px;
   }
 }
+
+.empty-cart-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.line-warn {
+  font-size: 0.75rem;
+  color: #b91c1c;
+  font-weight: 600;
+  margin-top: 0.15rem;
+}
+
+.line-hint {
+  font-size: 0.74rem;
+  color: var(--muted);
+  margin-top: 0.1rem;
+}

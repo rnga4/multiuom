@@ -1,11 +1,12 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { cartTotal, lineTotal, pickPrice } from "@multi-uom/shared";
+import { cartTotal, lineTotal, pickPrice, toBaseQty } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
 import { Master, Piutang, Riwayat, Stok } from "./pages";
 import { Pembelian } from "./purchases";
 
 interface CartLine {
+  productId: string;
   unit: ProductUnit;
   name: string;
   qty: string;
@@ -15,6 +16,9 @@ interface SaleResult {
   total: string;
   change: string;
   outstanding: string;
+  methodLabel: string;
+  customerName?: string;
+  printedAt: string;
   lines: { name: string; unit: string; qty: string; total: string }[];
 }
 
@@ -185,6 +189,9 @@ function Login({ onLogin }: { onLogin: (me: Me) => void }) {
 function Kasir() {
   const [q, setQ] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
+  const [stockByProduct, setStockByProduct] = useState<Record<string, number>>({});
+  const [undoCart, setUndoCart] = useState<CartLine[] | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [customerQ, setCustomerQ] = useState("");
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -201,6 +208,25 @@ function Kasir() {
 
   useEffect(() => {
     api<Tier[]>("/price-tiers").then(setTiers).catch(() => {});
+    api<{ productId: string; qtyBase: string | number }[]>("/stock")
+      .then((rows) => {
+        const map: Record<string, number> = {};
+        for (const r of rows) map[r.productId] = Number(r.qtyBase ?? 0);
+        setStockByProduct(map);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F2") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   useEffect(() => {
@@ -245,9 +271,10 @@ function Kasir() {
 
   function add(p: Product, unit: ProductUnit) {
     setResult(null);
+    setUndoCart(null);
     setCart((c) => {
       const i = c.findIndex((l) => l.unit.id === unit.id);
-      if (i < 0) return [...c, { unit, name: p.name, qty: "1" }];
+      if (i < 0) return [...c, { productId: p.id, unit, name: p.name, qty: "1" }];
       const next = [...c];
       next[i] = { ...next[i]!, qty: String(Number(next[i]!.qty) + 1) };
       return next;
@@ -280,8 +307,12 @@ function Kasir() {
           ...(paid > 0 ? { payment: { amount: paid, method } } : {}),
         }),
       });
+      const methodLabel = method === "cash" ? "Tunai" : method === "transfer" ? "Transfer" : method === "qris" ? "QRIS" : "Lain";
       setResult({
         ...res,
+        methodLabel,
+        customerName: customer?.name,
+        printedAt: new Date().toLocaleString("id-ID"),
         lines: cart.map((l) => ({
           name: l.name,
           unit: l.unit.unit,
@@ -290,6 +321,8 @@ function Kasir() {
         })),
       });
       setCart([]);
+      setUndoCart(null);
+      setQ("");
       setDiscount("");
       setPayment("");
       setPaymentTouched(false);
@@ -315,7 +348,28 @@ function Kasir() {
       <main>
         <section className="left">
           <div className="searchbar">
-            <input autoFocus placeholder="Cari produk (nama, SKU, atau barcode)" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input
+              ref={searchRef}
+              autoFocus
+              placeholder="Cari produk (nama, SKU, atau barcode · F2)"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && products.length > 0) {
+                  e.preventDefault();
+                  const term = q.trim().toLowerCase();
+                  const exact =
+                    products.find((p) => p.sku.toLowerCase() === term || p.units.some((u) => (u.barcode ?? "").toLowerCase() === term)) ??
+                    products[0]!;
+                  const unit = exact.units.find((u) => priceAt(u, "1", tier)) ?? exact.units[0];
+                  if (unit && priceAt(unit, "1", tier)) {
+                    add(exact, unit);
+                    setQ("");
+                    searchRef.current?.focus();
+                  }
+                }
+              }}
+            />
             {q && (
               <button type="button" className="clear-btn" onClick={() => setQ("")} aria-label="Bersihkan pencarian" title="Bersihkan">
                 ×
@@ -338,7 +392,7 @@ function Kasir() {
                 <div className="pname">
                   <b>{p.name}</b>
                   <small>
-                    {p.sku} · dasar {p.baseUnit}
+                    {p.sku} · dasar {p.baseUnit} · stok {stockByProduct[p.id] ?? 0} {p.baseUnit}
                   </small>
                 </div>
                 <div className="units">
@@ -367,6 +421,7 @@ function Kasir() {
                 type="button"
                 className="clear-cart-btn"
                 onClick={() => {
+                  if (cart.length > 1) setUndoCart(cart);
                   setCart([]);
                   setPayment("");
                   setPaymentTouched(false);
@@ -377,13 +432,52 @@ function Kasir() {
               </button>
             )}
           </div>
-          {!cart.length && <p className="muted">Belum ada item.</p>}
+          {!cart.length && (
+            <div className="empty-cart-row">
+              <p className="muted">Belum ada item.</p>
+              {undoCart && undoCart.length > 0 && (
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    setCart(undoCart);
+                    setUndoCart(null);
+                  }}
+                >
+                  Batalkan kosongkan ({undoCart.length})
+                </button>
+              )}
+            </div>
+          )}
           {cart.length > 0 && (
             <div className="cart-items">
               {cart.map((l, i) => (
                 <div className="cartline" key={l.unit.id}>
                   <div>
                     {l.name} <small>({l.unit.unit})</small>
+                    {(() => {
+                      const avail = stockByProduct[l.productId];
+                      let needed = 0;
+                      try {
+                        needed = Number(toBaseQty(Number(l.qty) || 0, l.unit.conversion));
+                      } catch {
+                        needed = 0;
+                      }
+                      const overStock = typeof avail === "number" && needed > avail;
+                      const nextTier = l.unit.prices
+                        .filter((pr) => pr.tier === tier && Number(pr.minQty) > (Number(l.qty) || 1))
+                        .sort((a, b) => Number(a.minQty) - Number(b.minQty))[0];
+                      return (
+                        <>
+                          {overStock && <div className="line-warn">Melebihi stok ({avail})</div>}
+                          {nextTier && (
+                            <div className="line-hint">
+                              Min. {nextTier.minQty} {l.unit.unit}: {rupiah(nextTier.price)}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   <div className="qty-ctl">
                     <button
@@ -550,10 +644,14 @@ function Kasir() {
                     onClick={() => {
                       const lines = [
                         `Nota: ${result.invoiceNo}`,
+                        `Waktu: ${result.printedAt}`,
+                        ...(result.customerName ? [`Pelanggan: ${result.customerName}`] : []),
+                        `Metode: ${result.methodLabel}`,
                         ...result.lines.map((l) => `${l.name} x ${l.qty} ${l.unit} = ${rupiah(l.total)}`),
                         `Total: ${rupiah(result.total)}`,
                       ];
                       if (Number(result.change) > 0) lines.push(`Kembali: ${rupiah(result.change)}`);
+                      if (Number(result.outstanding) > 0) lines.push(`Piutang: ${rupiah(result.outstanding)}`);
                       navigator.clipboard?.writeText(lines.join("\n")).then(() => {
                         setCopiedReceipt(true);
                         setTimeout(() => setCopiedReceipt(false), 1800);
@@ -567,7 +665,10 @@ function Kasir() {
                   </button>
                 </div>
               </div>
-              <p className="muted">{result.invoiceNo}</p>
+              <p className="muted">
+                {result.invoiceNo} · {result.methodLabel}
+                {result.customerName ? ` · ${result.customerName}` : ""}
+              </p>
               {result.lines.map((l, i) => (
                 <div className="rline" key={i}>
                   <span>
