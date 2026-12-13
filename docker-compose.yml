@@ -1,0 +1,110 @@
+name: multi-uom
+
+services:
+  # ---------------------------------------------------------------
+  # PostgreSQL: data utama (multi-tenant via tenant_id + RLS)
+  # Script di db/init hanya jalan SEKALI, saat volume masih kosong.
+  # Mau ulang dari nol: docker compose down -v
+  # ---------------------------------------------------------------
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-multiuom}
+      POSTGRES_USER: ${POSTGRES_USER:-multiuom_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di file .env}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?isi APP_DB_PASSWORD di file .env}
+      TZ: Asia/Jakarta
+      PGTZ: Asia/Jakarta
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # :Z = label SELinux (wajib di Fedora supaya container boleh baca folder ini)
+      - ./db/init:/docker-entrypoint-initdb.d:ro,Z
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432" # hanya bisa diakses dari laptop sendiri
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---------------------------------------------------------------
+  # Redis: cache + antrean job (kirim WA, laporan, dsb)
+  # ---------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---------------------------------------------------------------
+  # Traefik: reverse proxy. Tiap toko = subdomain (toko1.localhost:8111)
+  # Jalankan dengan: docker compose --profile proxy up -d
+  # ---------------------------------------------------------------
+  traefik:
+    image: traefik:v3
+    profiles: ["proxy"]
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedByDefault=false
+      - --entrypoints.web.address=:80
+      - --api.dashboard=true
+      - --api.insecure=true # khusus dev, matikan di produksi
+    ports:
+      - "${TRAEFIK_HTTP_PORT:-8111}:80"
+      - "127.0.0.1:${TRAEFIK_DASHBOARD_PORT:-8112}:8080" # dashboard Traefik
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # Fedora (SELinux) biasanya nolak container baca docker.sock, jadi label dimatikan
+    security_opt:
+      - label=disable
+
+  # ---------------------------------------------------------------
+  # Adminer: lihat isi database lewat browser (dev saja)
+  # Jalankan dengan: docker compose --profile tools up -d adminer
+  # Buka http://localhost:8110
+  # ---------------------------------------------------------------
+  adminer:
+    image: adminer:5
+    profiles: ["tools"]
+    restart: unless-stopped
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:${ADMINER_PORT:-8110}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------
+  # APP: aktifkan kalau backend sudah ada (folder ./app + Dockerfile)
+  # Koneksi pakai role app_user (kena RLS), BUKAN role admin.
+  # ---------------------------------------------------------------
+  # app:
+  #   build: ./app
+  #   restart: unless-stopped
+  #   environment:
+  #     DATABASE_URL: postgres://app_user:${APP_DB_PASSWORD}@db:5432/${POSTGRES_DB:-multiuom}
+  #     REDIS_URL: redis://redis:6379
+  #     TZ: Asia/Jakarta
+  #   depends_on:
+  #     db:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #   labels:
+  #     - traefik.enable=true
+  #     - traefik.http.routers.app.rule=Host(`localhost`) || HostRegexp(`^.+\.localhost$`)
+  #     - traefik.http.routers.app.entrypoints=web
+  #     - traefik.http.services.app.loadbalancer.server.port=3000
+
+volumes:
+  pgdata:
+  redisdata:
