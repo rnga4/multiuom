@@ -37,6 +37,7 @@ const MOVEMENT_LABELS: Record<string, string> = {
 };
 
 const REF_LABELS: Record<string, string> = {
+  stock_opname: "Stok opname",
   sale: "Nota penjualan",
   purchase: "Pembelian supplier",
   stock_transfer: "Transfer stok",
@@ -151,6 +152,24 @@ function ProductPicker({ value, onPick, autoFocus }: { value: Product | null; on
     };
   }, [q, value]);
 
+  async function pickOnEnter() {
+    const term = q.trim();
+    if (!term) return;
+    try {
+      const list = await api<Product[]>(`/products?limit=8&q=${encodeURIComponent(term)}`);
+      const exact = list.find((p) => p.sku.toLowerCase() === term.toLowerCase() || p.units.some((u) => u.barcode === term));
+      const hit = exact ?? (list.length === 1 ? list[0] : null);
+      if (hit) {
+        onPick(hit);
+        setQ("");
+      } else {
+        setResults(list);
+      }
+    } catch {
+      setResults([]);
+    }
+  }
+
   if (value) {
     return (
       <div className="chip">
@@ -169,6 +188,12 @@ function ProductPicker({ value, onPick, autoFocus }: { value: Product | null; on
         autoFocus={autoFocus}
         value={q}
         onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void pickOnEnter();
+          }
+        }}
         placeholder="Cari nama, SKU, atau barcode"
       />
       {results.length > 0 && (
@@ -510,6 +535,320 @@ function TransferModal({
   );
 }
 
+// ---------- stok opname ----------
+
+type OpnameLine = { product: Product; unitId: string; qty: string; system: string };
+type OpnameResult = {
+  refId: string;
+  warehouseCode: string;
+  counted: number;
+  changed: number;
+  results: { productId: string; sku: string; name: string; unit: string; systemBase: string; countedBase: string; diffBase: string }[];
+};
+
+async function fetchSystemStock(whId: string): Promise<Record<string, string>> {
+  const rows = await api<StockRow[]>(`/stock?warehouseId=${encodeURIComponent(whId)}`);
+  const m: Record<string, string> = {};
+  for (const r of rows) m[r.productId] = r.qtyBase;
+  return m;
+}
+
+const EPS = 0.00005;
+
+function OpnamePanel({ warehouses, defaultWhId, onSaved }: { warehouses: Warehouse[]; defaultWhId: string; onSaved: () => void }) {
+  const [whId, setWhId] = useState(defaultWhId);
+  const [lines, setLines] = useState<OpnameLine[]>([]);
+  const [sys, setSys] = useState<Record<string, string> | null>(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+  const [hint, setHint] = useState("");
+  const [result, setResult] = useState<OpnameResult | null>(null);
+  const [focusId, setFocusId] = useState("");
+
+  useEffect(() => {
+    if (!whId && defaultWhId) setWhId(defaultWhId);
+  }, [whId, defaultWhId]);
+
+  useEffect(() => {
+    if (!whId) return;
+    let live = true;
+    setSys(null);
+    fetchSystemStock(whId)
+      .then((m) => {
+        if (live) setSys(m);
+      })
+      .catch((err) => {
+        if (live) setError((err as Error).message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [whId]);
+
+  useEffect(() => setConfirming(false), [lines, note]);
+
+  useEffect(() => {
+    if (!focusId) return;
+    document.querySelector<HTMLInputElement>(`[data-qty="${focusId}"]`)?.focus();
+    setFocusId("");
+  }, [focusId]);
+
+  const rows = lines.map((l) => {
+    const unit = l.product.units.find((u) => u.id === l.unitId);
+    const conv = Number(unit?.conversion ?? 1);
+    const filled = l.qty.trim() !== "";
+    const n = Number(l.qty);
+    const valid = filled && Number.isFinite(n) && n >= 0;
+    const system = Number(l.system);
+    const diff = valid ? n * conv - system : null;
+    return { l, conv, filled, valid, system, diff, changed: diff !== null && Math.abs(diff) >= EPS };
+  });
+  const ready = rows.filter((r) => r.valid);
+  const invalid = rows.filter((r) => r.filled && !r.valid).length;
+  const changedCount = ready.filter((r) => r.changed).length;
+
+  function add(p: Product | null) {
+    if (!p) return;
+    setResult(null);
+    setError("");
+    if (lines.some((l) => l.product.id === p.id)) {
+      setHint(`${p.name} sudah ada di daftar.`);
+      setFocusId(p.id);
+      return;
+    }
+    if (!sys) {
+      setHint("Stok sistem masih dimuat, coba lagi sebentar.");
+      return;
+    }
+    setHint("");
+    setLines((ls) => [{ product: p, unitId: baseUnitOf(p)?.id ?? "", qty: "", system: sys[p.id] ?? "0" }, ...ls]);
+    setFocusId(p.id);
+  }
+
+  const patch = (id: string, v: Partial<OpnameLine>) => setLines((ls) => ls.map((l) => (l.product.id === id ? { ...l, ...v } : l)));
+
+  async function refresh() {
+    if (!whId) return;
+    try {
+      const m = await fetchSystemStock(whId);
+      setSys(m);
+      setLines((ls) => ls.map((l) => ({ ...l, system: m[l.product.id] ?? "0" })));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function save() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api<OpnameResult>("/stock/opname", {
+        method: "POST",
+        body: JSON.stringify({
+          warehouseId: whId,
+          note: note.trim() || undefined,
+          items: ready.map((r) => ({ productUnitId: r.l.unitId, qty: Number(r.l.qty), expectedBase: r.l.system })),
+        }),
+      });
+      setResult(res);
+      setLines((ls) => ls.filter((l) => !ready.some((r) => r.l.product.id === l.product.id)));
+      setNote("");
+      onSaved();
+      void refresh();
+    } catch (err) {
+      const msg = (err as Error).message;
+      setError(msg);
+      if (/berubah sejak dihitung/.test(msg)) await refresh();
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+    }
+  }
+
+  const wh = warehouses.find((w) => w.id === whId);
+
+  if (warehouses.length === 0) return <p className="stk-empty">Belum ada gudang aktif.</p>;
+
+  return (
+    <div className="opn">
+      <p className="muted opn-intro">
+        Hitung fisik barang di gudang, masukkan jumlah yang kamu temukan. Sistem menghitung selisihnya dan menyesuaikan stok. Produk yang tidak ikut dihitung tidak berubah.
+      </p>
+
+      <div className="stk-toolbar">
+        {warehouses.length > 1 && (
+          <select value={whId} onChange={(e) => setWhId(e.target.value)} disabled={lines.length > 0} aria-label="Gudang yang dihitung" title={lines.length > 0 ? "Kosongkan daftar untuk ganti gudang" : undefined}>
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.code} — {w.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <div className="stk-grow opn-picker">
+          <ProductPicker value={null} onPick={add} autoFocus />
+        </div>
+        {lines.length > 0 && (
+          <>
+            <button type="button" onClick={() => void refresh()} title="Ambil ulang stok sistem terbaru">
+              Segarkan stok
+            </button>
+            <button type="button" onClick={() => setLines([])}>
+              Kosongkan
+            </button>
+          </>
+        )}
+      </div>
+      <small className="muted">Scan barcode atau ketik SKU lalu Enter, isi jumlah, Enter lagi untuk produk berikutnya.</small>
+
+      {hint && <div className="stk-info">{hint}</div>}
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {result && (
+        <div className="opn-result" role="status">
+          <b>
+            Opname {result.warehouseCode} tersimpan: {result.counted} produk dihitung, {result.changed} disesuaikan.
+          </b>
+          {result.results
+            .filter((r) => Number(r.diffBase) !== 0)
+            .map((r) => {
+              const d = Number(r.diffBase);
+              return (
+                <div className="opn-res-row" key={r.productId}>
+                  <span>
+                    {r.name} <small className="muted">{r.sku}</small>
+                  </span>
+                  <span className="muted">
+                    {fmt(Number(r.systemBase))} → {fmt(Number(r.countedBase))} {r.unit}
+                  </span>
+                  <b className={d > 0 ? "stk-pos" : "stk-neg"}>
+                    {d > 0 ? "+" : "−"}
+                    {fmt(Math.abs(d))} {r.unit}
+                  </b>
+                </div>
+              );
+            })}
+          {result.counted - result.changed > 0 && <small className="muted">{result.counted - result.changed} produk lain sudah sesuai dengan sistem.</small>}
+        </div>
+      )}
+
+      {lines.length > 0 && (
+        <div className="stk-list">
+          <div className="opn-row stk-row-head" aria-hidden="true">
+            <span>Produk</span>
+            <span>Stok sistem</span>
+            <span>Hasil hitung</span>
+            <span>Selisih</span>
+            <span />
+          </div>
+          {rows.map(({ l, system, diff, changed, valid, filled }) => (
+            <div className="opn-row" key={l.product.id}>
+              <div className="stk-name opn-name">
+                <b>{l.product.name}</b>
+                <small>{l.product.sku}</small>
+              </div>
+              <div className="stk-qty">
+                <small className="opn-label">Sistem</small>
+                <b>
+                  {fmt(system)} {l.product.baseUnit}
+                </b>
+              </div>
+              <div className="opn-count">
+                <input
+                  data-qty={l.product.id}
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0"
+                  value={l.qty}
+                  placeholder="0"
+                  onChange={(e) => patch(l.product.id, { qty: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      document.querySelector<HTMLInputElement>(".opn-picker input")?.focus();
+                    }
+                  }}
+                  aria-label={`Hasil hitung ${l.product.name}`}
+                />
+                <select value={l.unitId} onChange={(e) => patch(l.product.id, { unitId: e.target.value })} aria-label="Satuan">
+                  {l.product.units.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.unit}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="opn-diff">
+                {!filled ? (
+                  <small className="muted">belum diisi</small>
+                ) : !valid ? (
+                  <small className="stk-neg">jumlah tidak valid</small>
+                ) : !changed ? (
+                  <span className="stk-badge is-ok">Sesuai</span>
+                ) : (
+                  <b className={(diff ?? 0) > 0 ? "stk-pos" : "stk-neg"}>
+                    {(diff ?? 0) > 0 ? "+" : "−"}
+                    {fmt(Math.abs(diff ?? 0))} {l.product.baseUnit}
+                  </b>
+                )}
+              </div>
+              <button type="button" className="stk-x" onClick={() => setLines((ls) => ls.filter((x) => x.product.id !== l.product.id))} aria-label={`Hapus ${l.product.name} dari daftar`}>
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {lines.length > 0 && (
+        <div className="opn-foot">
+          <label className="stk-field">
+            <span>Catatan opname (opsional)</span>
+            <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={120} placeholder="mis. opname akhir bulan, rak A" />
+          </label>
+          <div className="opn-summary">
+            <span>
+              Terisi <b>{ready.length}</b> dari {lines.length} produk
+            </span>
+            <span>
+              Selisih <b>{changedCount}</b> produk
+            </span>
+            {invalid > 0 && <span className="stk-neg">{invalid} baris belum valid</span>}
+          </div>
+          {!confirming ? (
+            <button type="button" className="pay" disabled={busy || ready.length === 0 || invalid > 0} onClick={() => setConfirming(true)}>
+              Simpan hasil opname
+            </button>
+          ) : (
+            <div className="opn-confirm">
+              <p>
+                Simpan opname {wh?.code}? <b>{changedCount}</b> produk akan disesuaikan, {ready.length - changedCount} sudah sesuai. Stok langsung berubah dan riwayatnya tidak bisa dihapus.
+              </p>
+              <div className="opn-confirm-btns">
+                <button type="button" className="pay" disabled={busy} onClick={() => void save()}>
+                  {busy ? "Menyimpan…" : "Ya, simpan"}
+                </button>
+                <button type="button" disabled={busy} onClick={() => setConfirming(false)}>
+                  Batal
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {lines.length === 0 && !result && <p className="stk-empty">Belum ada produk yang dihitung. Cari atau scan produk di atas untuk mulai.</p>}
+    </div>
+  );
+}
+
 // ---------- halaman ----------
 
 export function Stok({ me }: { me: Me }) {
@@ -533,7 +872,7 @@ function StokPage() {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<"all" | "low" | "out">("all");
   const [shown, setShown] = useState(100);
-  const [view, setView] = useState<"daftar" | "kartu">("daftar");
+  const [view, setView] = useState<"daftar" | "kartu" | "opname">("daftar");
   const [modal, setModal] = useState<ModalState>(null);
   const [info, setInfo] = useState("");
   const [error, setError] = useState("");
@@ -700,7 +1039,18 @@ function StokPage() {
           <button type="button" role="tab" aria-selected={view === "kartu"} className={view === "kartu" ? "on" : ""} onClick={() => setView("kartu")}>
             Kartu Stok / Mutasi
           </button>
+          <button type="button" role="tab" aria-selected={view === "opname"} className={view === "opname" ? "on" : ""} onClick={() => setView("opname")}>
+            Stok Opname
+          </button>
         </div>
+
+        {view === "opname" && (
+          <OpnamePanel
+            warehouses={activeWh}
+            defaultWhId={(whId && activeWh.some((w) => w.id === whId) ? whId : defaultWh?.id) ?? ""}
+            onSaved={() => setReloadKey((k) => k + 1)}
+          />
+        )}
 
         {view === "daftar" && (
           <>

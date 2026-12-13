@@ -54,7 +54,7 @@ export interface SalesTables {
     warehouse_id: string;
     product_id: string;
     quantity_base: Numeric;
-    movement_type: "sale_out" | "void_reversal" | "adjustment" | "opening" | "purchase_in" | "transfer_in" | "transfer_out";
+    movement_type: "sale_out" | "void_reversal" | "adjustment" | "opname" | "opening" | "purchase_in" | "transfer_in" | "transfer_out";
     ref_type: string | null;
     ref_id: string | null;
     unit_cost: Numeric | null;
