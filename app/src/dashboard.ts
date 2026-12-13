@@ -134,15 +134,20 @@ export async function dashboardRoutes(app: FastifyInstance) {
             (now() at time zone 'Asia/Jakarta')::date,
             interval '1 day'
           )::date as d
+        ), recent_sales as materialized (
+          select id, total, sold_at
+          from sales
+          where status = 'completed'
+            and sold_at >= (((now() at time zone 'Asia/Jakarta')::date - 13)::timestamp at time zone 'Asia/Jakarta')
+            and sold_at < (((now() at time zone 'Asia/Jakarta')::date + 1)::timestamp at time zone 'Asia/Jakarta')
         )
         select
           days.d::text as "day",
           coalesce(sum(s.total), 0)::text as "total",
           count(s.id)::text as "count"
         from days
-        left join sales s
-          on s.status = 'completed'
-         and (s.sold_at at time zone 'Asia/Jakarta')::date = days.d
+        left join recent_sales s
+          on (s.sold_at at time zone 'Asia/Jakarta')::date = days.d
         group by days.d
         order by days.d
       `.execute(trx);
