@@ -190,6 +190,7 @@ function Kasir() {
   const [q, setQ] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
   const [stockByProduct, setStockByProduct] = useState<Record<string, number>>({});
+  const [salesCountByProduct, setSalesCountByProduct] = useState<Record<string, number>>({});
   const [undoCart, setUndoCart] = useState<CartLine[] | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [tiers, setTiers] = useState<Tier[]>([]);
@@ -213,6 +214,24 @@ function Kasir() {
         const map: Record<string, number> = {};
         for (const r of rows) map[r.productId] = Number(r.qtyBase ?? 0);
         setStockByProduct(map);
+      })
+      .catch(() => {});
+    api<{ id: string; status?: string }[]>("/sales?limit=100")
+      .then(async (sales) => {
+        const validSales = sales.filter((s) => s.status !== "void").slice(0, 40);
+        const details = await Promise.all(
+          validSales.map((s) =>
+            api<{ items?: { productId?: string; qty?: string | number }[] }>(`/sales/${s.id}`).catch(() => null),
+          ),
+        );
+        const freq: Record<string, number> = {};
+        for (const d of details) {
+          for (const it of d?.items ?? []) {
+            if (!it.productId) continue;
+            freq[it.productId] = (freq[it.productId] ?? 0) + (Number(it.qty) || 1);
+          }
+        }
+        setSalesCountByProduct(freq);
       })
       .catch(() => {});
   }, []);
@@ -377,18 +396,24 @@ function Kasir() {
               </button>
             )}
           </div>
-          {!q.trim() && products.length > 12 && (
+          {!q.trim() && products.length > 10 && (
             <div className="catalog-meta">
               <span>
-                Menampilkan {showAllProducts ? products.length : 12} dari {products.length} produk
+                Menampilkan {showAllProducts ? products.length : 10} dari {products.length} produk (terlaris)
               </span>
               <button type="button" className="link-btn" onClick={() => setShowAllProducts((v) => !v)}>
-                {showAllProducts ? "Ringkas (12)" : `Tampilkan semua (${products.length})`}
+                {showAllProducts ? "Top 10 terlaris" : `Tampilkan semua (${products.length})`}
               </button>
             </div>
           )}
           <div className="products">
-            {(q.trim() || showAllProducts ? products : products.slice(0, 12)).map((p) => {
+            {(() => {
+              const ranked = [...products].sort((a, b) => {
+                const diff = (salesCountByProduct[b.id] ?? 0) - (salesCountByProduct[a.id] ?? 0);
+                return diff !== 0 ? diff : 0;
+              });
+              return (q.trim() || showAllProducts ? ranked : ranked.slice(0, 10));
+            })().map((p) => {
               const open = expandedProductId === p.id;
               return (
                 <div className={open ? "product open" : "product"} key={p.id}>
