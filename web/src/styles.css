@@ -109,21 +109,21 @@ button:disabled {
   box-shadow: var(--shadow-sm);
 }
 
-.app > header > strong {
+.header-brand > strong {
   font-size: 1.05rem;
   letter-spacing: -0.01em;
   color: var(--primary);
   margin-right: 0.25rem;
 }
 
-.app > header > nav {
+.nav-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
   flex: 1 1 auto;
 }
 
-.app > header > span {
+.header-meta > span {
   font-size: 0.85rem;
   color: var(--muted);
   background: var(--surface-subtle);
@@ -467,7 +467,7 @@ button.pill.on {
   white-space: nowrap;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 900px) {
   .menu-toggle {
     display: inline-flex;
   }
@@ -1064,6 +1064,40 @@ button.pill.on {
 .link-btn { color: var(--primary); }
 @media (max-width: 900px) { .kbd-hint { display: none; } }
 @media print { .paybar { display: none !important; } }
+
+@media (max-width: 900px) {
+  .catalog-meta,
+  .products:not(.searching) {
+    display: none;
+  }
+
+  /* Keep the mobile checkout in normal flow so it cannot cover cart controls. */
+  .paybar {
+    position: static;
+    margin: 0 -1rem -1rem;
+  }
+
+  button.pay {
+    position: static;
+  }
+
+  .products,
+  .cart-items {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .pcard-units {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  }
+
+  .pcard-units > button {
+    width: 100%;
+    justify-content: space-between;
+    min-width: 0;
+  }
+}
 
 /* ---------- Stok ---------- */
 .stk { display: grid; gap: 14px; }

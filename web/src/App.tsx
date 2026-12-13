@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { cartTotal, lineTotal, pickPrice, toBaseQty } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
@@ -125,7 +126,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           <button
             type="button"
             className="menu-toggle"
-            aria-label="Buka menu navigasi"
+            aria-label={menuOpen ? "Tutup menu navigasi" : "Buka menu navigasi"}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((o) => !o)}
           >
@@ -329,8 +330,10 @@ function Kasir({ active }: { active: boolean }) {
   function add(p: Product, unit: ProductUnit) {
     setResult(null);
     setUndoCart(null);
+    if (typeof navigator !== "undefined" && "vibrate" in navigator) navigator.vibrate(20);
     setCart((c) => {
       const i = c.findIndex((l) => l.unit.id === unit.id);
+      toast.success(`${p.name} ditambahkan ke keranjang`, { description: `Satuan: ${unit.unit}` });
       if (i < 0) return [...c, { productId: p.id, unit, name: p.name, qty: "1" }];
       const next = [...c];
       next[i] = { ...next[i]!, qty: String(Number(next[i]!.qty) + 1) };
@@ -416,6 +419,7 @@ function Kasir({ active }: { active: boolean }) {
           total: lineAt(l.unit, l.qty, tier) ?? "0.00",
         })),
       });
+      toast.success("Transaksi berhasil disimpan", { description: `Nota ${res.invoiceNo}` });
       setCart([]);
       setUndoCart(null);
       setQ("");
@@ -427,7 +431,9 @@ function Kasir({ active }: { active: boolean }) {
       saleId.current = null;
       searchRef.current?.focus();
     } catch (err) {
-      setError((err as Error).message);
+      const message = (err as Error).message;
+      setError(message);
+      toast.error("Transaksi gagal", { description: message });
     } finally {
       setBusy(false);
     }
@@ -492,7 +498,7 @@ function Kasir({ active }: { active: boolean }) {
               </button>
             </div>
           )}
-          <div className="products">
+          <div className={q.trim() ? "products searching" : "products"}>
             {(q.trim() || showAllProducts ? products : products.slice(0, 10)).map((p) => {
               const price = (u: ProductUnit) => priceAt(u, "1", tier);
               const main = p.units.find((u) => u.isDefaultSale && price(u)) ?? p.units.find((u) => price(u));
@@ -619,7 +625,7 @@ function Kasir({ active }: { active: boolean }) {
                     </button>
                   </div>
                   <span>{lineAt(l.unit, l.qty, tier) ? rupiah(lineAt(l.unit, l.qty, tier)!) : "—"}</span>
-                  <button type="button" onClick={() => remove(i)} title="hapus">
+                  <button type="button" onClick={() => remove(i)} title="Hapus item" aria-label={`Hapus ${l.name} dari keranjang`}>
                     ×
                   </button>
                 </div>
@@ -816,7 +822,8 @@ function Kasir({ active }: { active: boolean }) {
                       navigator.clipboard?.writeText(lines.join("\n")).then(() => {
                         setCopiedReceipt(true);
                         setTimeout(() => setCopiedReceipt(false), 1800);
-                      });
+                        toast.success("Struk berhasil disalin");
+                      }).catch(() => toast.error("Struk gagal disalin"));
                     }}
                   >
                     {copiedReceipt ? "Tersalin" : "Salin Struk"}
