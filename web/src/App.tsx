@@ -102,6 +102,8 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             ];
   const [tab, setTab] = useState<Tab>(tabs[0]![0]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const kasirVisited = useRef(false);
+  if (tab === "kasir") kasirVisited.current = true;
 
   return (
     <div className="app">
@@ -141,7 +143,11 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         </div>
       </header>
       {tab === "dashboard" && <OwnerDashboard />}
-      {tab === "kasir" && <Kasir />}
+      {kasirVisited.current && (
+        <div hidden={tab !== "kasir"}>
+          <Kasir active={tab === "kasir"} />
+        </div>
+      )}
       {tab === "riwayat" && <Riwayat me={me} />}
       {tab === "piutang" && <Piutang />}
       {tab === "pembelian" && <Pembelian me={me} />}
@@ -198,7 +204,7 @@ function Login({ onLogin }: { onLogin: (me: Me) => void }) {
   );
 }
 
-function Kasir() {
+function Kasir({ active }: { active: boolean }) {
   const [q, setQ] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
   const [warehouses, setWarehouses] = useState<{ id: string; code: string; name: string; isDefault: boolean; isActive: boolean }[]>([]);
@@ -220,6 +226,10 @@ function Kasir() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SaleResult | null>(null);
   const saleId = useRef<string | null>(null);
+  const errRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (error) errRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [error]);
 
   useEffect(() => {
     api<Tier[]>("/price-tiers").then(setTiers).catch(() => {});
@@ -253,7 +263,7 @@ function Kasir() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "F2") {
+      if (e.key === "F2" && active) {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
@@ -261,9 +271,10 @@ function Kasir() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [active]);
 
   useEffect(() => {
+    if (!active) return;
     const stockUrl = saleWarehouseId ? `/stock?warehouseId=${encodeURIComponent(saleWarehouseId)}` : "/stock";
     api<{ productId: string; qtyBase: string | number }[]>(stockUrl)
       .then((rows) => {
@@ -272,16 +283,17 @@ function Kasir() {
         setStockByProduct(map);
       })
       .catch(() => {});
-  }, [saleWarehouseId]);
+  }, [saleWarehouseId, active]);
 
   useEffect(() => {
+    if (!active) return;
     const t = setTimeout(() => {
       api<Product[]>(`/products?limit=50&q=${encodeURIComponent(q)}`)
         .then(setProducts)
         .catch((err) => setError((err as Error).message));
     }, 200);
     return () => clearTimeout(t);
-  }, [q]);
+  }, [q, active]);
 
   useEffect(() => {
     if (!customerQ.trim()) {
@@ -332,6 +344,44 @@ function Kasir() {
 
   function remove(i: number) {
     setCart((c) => c.filter((_, j) => j !== i));
+  }
+
+  /** Enter di kolom cari / scan barcode: cari ke server (daftar di layar bisa masih basi). */
+  async function addByCode(raw: string) {
+    const term = raw.trim().toLowerCase();
+    if (!term) return;
+    setError("");
+    try {
+      const found = await api<Product[]>(`/products?limit=50&q=${encodeURIComponent(raw.trim())}`);
+      let hit: { p: Product; u: ProductUnit } | undefined;
+      // 1) barcode persis: pakai satuan yang barcode-nya dipindai
+      for (const p of found) {
+        const u = p.units.find((x) => (x.barcode ?? "").toLowerCase() === term);
+        if (u) {
+          hit = { p, u };
+          break;
+        }
+      }
+      // 2) SKU persis, atau hasil tunggal: pakai satuan default jual
+      if (!hit) {
+        const p = found.find((x) => x.sku.toLowerCase() === term) ?? (found.length === 1 ? found[0] : undefined);
+        const u = p && (p.units.find((x) => x.isDefaultSale && priceAt(x, "1", tier)) ?? p.units.find((x) => priceAt(x, "1", tier)));
+        if (p && u) hit = { p, u };
+      }
+      if (!hit) {
+        setError(found.length ? "Ada beberapa produk yang cocok, pilih dari daftar." : `Produk atau barcode "${raw.trim()}" tidak ditemukan.`);
+        return;
+      }
+      if (!priceAt(hit.u, "1", tier)) {
+        setError(`Harga ${hit.p.name} (${hit.u.unit}) belum di-set.`);
+        return;
+      }
+      add(hit.p, hit.u);
+      setQ("");
+      searchRef.current?.focus();
+    } catch (err) {
+      setError((err as Error).message);
+    }
   }
 
   async function checkout() {
@@ -387,11 +437,10 @@ function Kasir() {
   const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
   const grand = Number(totals?.total ?? 0);
   const paid = payment === "" ? grand : Number(payment);
+  const nonCashOver = method !== "cash" && paid > grand;
 
   return (
     <>
-      {error && <div className="error">{error}</div>}
-
       <main>
         <section className="left">
           <div className="searchbar">
@@ -402,18 +451,9 @@ function Kasir() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && products.length > 0) {
+                if (e.key === "Enter") {
                   e.preventDefault();
-                  const term = q.trim().toLowerCase();
-                  const exact =
-                    products.find((p) => p.sku.toLowerCase() === term || p.units.some((u) => (u.barcode ?? "").toLowerCase() === term)) ??
-                    products[0]!;
-                  const unit = exact.units.find((u) => priceAt(u, "1", tier)) ?? exact.units[0];
-                  if (unit && priceAt(unit, "1", tier)) {
-                    add(exact, unit);
-                    setQ("");
-                    searchRef.current?.focus();
-                  }
+                  void addByCode(q);
                 }
               }}
             />
@@ -560,9 +600,10 @@ function Kasir() {
                     <button
                       type="button"
                       aria-label="Kurangi jumlah"
+                      disabled={(Number(l.qty) || 0) <= 1}
                       onClick={() => {
                         const cur = Number(l.qty) || 1;
-                        const next = Math.max(0.0001, +(cur - 1).toFixed(4));
+                        const next = Math.max(1, +(cur - 1).toFixed(4));
                         setQty(i, String(next));
                       }}
                     >
@@ -705,7 +746,12 @@ function Kasir() {
             ))}
           </div>
 
-          {paid > grand && <p className="change-ok">Kembali {rupiah(paid - grand)}</p>}
+          {paid > grand && !nonCashOver && <p className="change-ok">Kembali {rupiah(paid - grand)}</p>}
+          {nonCashOver && (
+            <p className="credit-warn">
+              Pembayaran non-tunai tidak boleh melebihi total ({rupiah(grand)}). Tekan "Pas" atau ganti metode ke Tunai.
+            </p>
+          )}
           {paid < grand &&
             (customer ? (
               <>
@@ -720,7 +766,12 @@ function Kasir() {
               <p className="change-due">Pilih pelanggan untuk jual tempo.</p>
             ))}
 
-          <button className="pay" disabled={!totals || !cart.length || busy} onClick={checkout}>
+          {error && (
+            <div className="error" role="alert" ref={errRef}>
+              {error}
+            </div>
+          )}
+          <button className="pay" disabled={!totals || !cart.length || busy || nonCashOver} onClick={checkout}>
             {busy ? "Menyimpan…" : "Bayar"}
           </button>
 
