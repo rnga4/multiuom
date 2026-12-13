@@ -6,6 +6,7 @@ import { withTenant } from "./db.js";
 const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
 });
 
 const code = z.string().trim().min(1).max(20);
@@ -82,7 +83,7 @@ export async function productRoutes(app: FastifyInstance) {
   app.get("/products", async (req, reply) => {
     const query = listQuery.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
-    const { q, limit } = query.data;
+    const { q, limit, offset } = query.data;
     const canSeeCost = req.user.role === "owner" || req.user.role === "admin";
 
     return withTenant(req.user.tid, async (trx) => {
@@ -92,11 +93,24 @@ export async function productRoutes(app: FastifyInstance) {
         .select(["products.id", "products.sku", "products.name", "products.cost_price", "units.code as baseUnit"])
         .where("products.is_active", "=", true)
         .orderBy("products.name")
-        .limit(limit);
+        .limit(limit)
+        .offset(offset);
 
       if (q) {
-        const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-        select = select.where((eb) => eb.or([eb("products.name", "ilike", like), eb("products.sku", "ilike", like)]));
+        const like = `%${q.replace(/[\%_]/g, "\$&")}%`;
+        select = select.where((eb) =>
+          eb.or([
+            eb("products.name", "ilike", like),
+            eb("products.sku", "ilike", like),
+            eb.exists(
+              eb
+                .selectFrom("product_units")
+                .select("product_units.id")
+                .whereRef("product_units.product_id", "=", "products.id")
+                .where("product_units.barcode", "ilike", like),
+            ),
+          ]),
+        );
       }
 
       const products = await select.execute();

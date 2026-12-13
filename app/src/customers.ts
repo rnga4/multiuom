@@ -12,13 +12,20 @@ const customerBody = z.object({
   creditLimit: z.number().min(0).max(1e12).default(0),
   paymentTermDays: z.number().int().min(0).max(365).default(0),
 });
-const listQuery = z.object({ q: z.string().trim().max(100).default("") });
+const listQuery = z.object({
+  q: z.string().trim().max(100).default(""),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+});
 const paymentBody = z.object({
   id: z.string().uuid(), // wajib dari kasir: kirim ulang tidak dobel
   amount: z.number().positive().max(1e12),
   method: z.enum(["cash", "transfer", "qris", "other"]),
 });
 const params = z.object({ id: z.string().uuid() });
+const customerPatchBody = customerBody.partial().extend({
+  isActive: z.boolean().optional(),
+});
 
 export async function customerRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
@@ -26,7 +33,8 @@ export async function customerRoutes(app: FastifyInstance) {
   app.get("/customers", async (req, reply) => {
     const query = listQuery.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
-    const like = `%${query.data.q.replace(/[\\%_]/g, "\\$&")}%`;
+    const { q, limit, offset } = query.data;
+    const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
     return withTenant(req.user.tid, (trx) =>
       trx
         .selectFrom("customers")
@@ -35,7 +43,8 @@ export async function customerRoutes(app: FastifyInstance) {
         .where("customers.is_active", "=", true)
         .where("customers.name", "ilike", like)
         .orderBy("customers.name")
-        .limit(50)
+        .limit(limit)
+        .offset(offset)
         .execute(),
     );
   });
@@ -66,6 +75,42 @@ export async function customerRoutes(app: FastifyInstance) {
         .executeTakeFirstOrThrow();
     });
     return reply.code(201).send(row);
+  });
+
+  app.patch("/customers/:id", async (req, reply) => {
+    if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
+    const p = params.safeParse(req.params);
+    const parsed = customerPatchBody.safeParse(req.body);
+    if (!p.success || !parsed.success) return reply.code(400).send({ error: "input tidak valid" });
+    const b = parsed.data;
+    const customerId = p.data.id;
+
+    const updated = await withTenant(req.user.tid, async (trx) => {
+      const existing = await trx.selectFrom("customers").select("id").where("id", "=", customerId).executeTakeFirst();
+      if (!existing) fail(404, "pelanggan tidak ada");
+
+      const values: Record<string, unknown> = {};
+      if (b.name !== undefined) values.name = b.name;
+      if (b.phone !== undefined) values.phone = b.phone || null;
+      if (b.creditLimit !== undefined) values.credit_limit = b.creditLimit;
+      if (b.paymentTermDays !== undefined) values.payment_term_days = b.paymentTermDays;
+      if (b.isActive !== undefined) values.is_active = b.isActive;
+      if (b.tier !== undefined) {
+        const tier = await trx.selectFrom("price_tiers").select("id").where("code", "=", b.tier).executeTakeFirst();
+        if (!tier) fail(400, `tingkat harga ${b.tier} tidak ada`);
+        values.price_tier_id = tier.id;
+      }
+
+      if (Object.keys(values).length === 0) fail(400, "tidak ada perubahan");
+
+      return trx
+        .updateTable("customers")
+        .set(values)
+        .where("id", "=", customerId)
+        .returning(["id", "name", "phone", "credit_limit as creditLimit", "payment_term_days as paymentTermDays", "is_active as isActive"])
+        .executeTakeFirstOrThrow();
+    });
+    return reply.send(updated);
   });
 
   app.get("/receivables", async (req) =>
