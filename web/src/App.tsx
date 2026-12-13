@@ -441,12 +441,27 @@ function Kasir() {
             </div>
           </div>
 
-          {paid > grand && <p className="muted">Kembali {rupiah(paid - grand)}</p>}
+          <div className="quickpay" role="group" aria-label="Nominal cepat">
+            {[10000, 20000, 50000, 100000].map((amt) => (
+              <button
+                key={amt}
+                type="button"
+                onClick={() => {
+                  setPaymentTouched(true);
+                  setPayment(String(amt));
+                }}
+              >
+                {amt / 1000}rb
+              </button>
+            ))}
+          </div>
+
+          {paid > grand && <p className="change-ok">Kembali {rupiah(paid - grand)}</p>}
           {paid < grand &&
             (customer ? (
-              <p className="muted">Sisa jadi piutang {rupiah(grand - paid)}</p>
+              <p className="change-due">Sisa jadi piutang {rupiah(grand - paid)}</p>
             ) : (
-              <p className="muted">Pilih pelanggan untuk jual tempo.</p>
+              <p className="change-due">Pilih pelanggan untuk jual tempo.</p>
             ))}
 
           <button className="pay" disabled={!totals || !cart.length || busy} onClick={checkout}>
