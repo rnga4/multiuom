@@ -20,6 +20,7 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "tanggal harus YYYY-MM-DD");
 const createBody = z.object({
   id: z.string().uuid(), // wajib dari klien: kirim ulang tidak dobel
   supplierId: z.string().uuid(),
+  warehouseId: z.string().uuid().optional(),
   date: day.optional(),
   dueDate: day.optional(),
   note: z.string().trim().max(200).optional(),
@@ -98,8 +99,10 @@ export async function purchaseRoutes(app: FastifyInstance) {
 
       const supplier = await trx.selectFrom("suppliers").select("id").where("id", "=", b.supplierId).executeTakeFirst();
       if (!supplier) fail(400, "supplier tidak ada");
-      const warehouse = await trx.selectFrom("warehouses").select("id").where("is_default", "=", true).executeTakeFirst();
-      if (!warehouse) fail(400, "gudang default belum ada");
+      const warehouse = b.warehouseId
+        ? await trx.selectFrom("warehouses").select("id").where("id", "=", b.warehouseId).where("is_active", "=", true).executeTakeFirst()
+        : await trx.selectFrom("warehouses").select("id").where("is_default", "=", true).where("is_active", "=", true).executeTakeFirst();
+      if (!warehouse) fail(400, b.warehouseId ? "gudang tidak aktif atau tidak ada" : "gudang default belum ada");
 
       const units = await trx
         .selectFrom("product_units")

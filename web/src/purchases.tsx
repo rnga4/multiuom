@@ -2,6 +2,8 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { rupiah, type Me, type Product, type ProductUnit, type PurchaseRow, type Supplier } from "./lib";
 
+interface Warehouse { id: string; code: string; name: string; isDefault: boolean; isActive: boolean }
+
 interface Line {
   unit: ProductUnit;
   name: string;
@@ -13,6 +15,8 @@ interface Line {
 export function Pembelian({ me }: { me: Me }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [warehouseId, setWarehouseId] = useState("");
   const [rows, setRows] = useState<PurchaseRow[]>([]);
   const [supplierId, setSupplierId] = useState("");
   const [newSupplier, setNewSupplier] = useState("");
@@ -32,11 +36,20 @@ export function Pembelian({ me }: { me: Me }) {
   const purchaseId = useRef<string | null>(null); // dipakai ulang kalau simpan gagal, jadi tidak dobel
 
   function load() {
-    Promise.all([api<Product[]>("/products?limit=200"), api<Supplier[]>("/suppliers?limit=200"), api<PurchaseRow[]>("/purchases")])
-      .then(([p, s, r]) => {
+    Promise.all([
+      api<Product[]>("/products?limit=200"),
+      api<Supplier[]>("/suppliers?limit=200"),
+      api<PurchaseRow[]>("/purchases"),
+      api<Warehouse[]>("/warehouses"),
+    ])
+      .then(([p, s, r, w]) => {
         setProducts(p);
         setSuppliers(s);
         setRows(r);
+        const activeWh = w.filter((x) => x.isActive);
+        setWarehouses(activeWh);
+        const def = activeWh.find((x) => x.isDefault) ?? activeWh[0];
+        if (def) setWarehouseId((prev) => prev || def.id);
       })
       .catch((err) => setError((err as Error).message));
   }
@@ -85,6 +98,7 @@ export function Pembelian({ me }: { me: Me }) {
         body: JSON.stringify({
           id: purchaseId.current,
           supplierId,
+          ...(warehouseId ? { warehouseId } : {}),
           ...(dueDate ? { dueDate } : {}),
           ...(note ? { note } : {}),
           items: cart.map((l) => ({ productUnitId: l.unit.id, qty: Number(l.qty), unitCost: Number(l.cost) })),
@@ -166,6 +180,16 @@ export function Pembelian({ me }: { me: Me }) {
       <section className="right">
         <h3>Catat pembelian</h3>
         <form className="form" onSubmit={submit}>
+          <label>
+            Gudang Penerima
+            <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} required>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.code} — {w.name}{w.isDefault ? " (Default)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
           <label>
             Supplier
             <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} required>

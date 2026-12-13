@@ -8,6 +8,7 @@ import { withTenant } from "./db.js";
 const amount = z.number().min(0).max(1e12);
 const createBody = z.object({
   id: z.string().uuid(), // wajib dari kasir: kirim ulang tidak dobel
+  warehouseId: z.string().uuid().optional(),
   customerId: z.string().uuid().optional(),
   tier: z.string().min(1).max(20).optional(),
   discount: amount.default(0),
@@ -57,8 +58,10 @@ export async function salesRoutes(app: FastifyInstance) {
       const existing = await trx.selectFrom("sales").select(["id", "invoice_no", "total", "status"]).where("id", "=", saleId).executeTakeFirst();
       if (existing) return { duplicate: true, id: existing.id, invoiceNo: existing.invoice_no, total: existing.total, status: existing.status };
 
-      const warehouse = await trx.selectFrom("warehouses").select("id").where("is_default", "=", true).where("is_active", "=", true).executeTakeFirst();
-      if (!warehouse) fail(400, "gudang default belum ada");
+      const warehouse = b.warehouseId
+        ? await trx.selectFrom("warehouses").select("id").where("id", "=", b.warehouseId).where("is_active", "=", true).executeTakeFirst()
+        : await trx.selectFrom("warehouses").select("id").where("is_default", "=", true).where("is_active", "=", true).executeTakeFirst();
+      if (!warehouse) fail(400, b.warehouseId ? "gudang tidak aktif atau tidak ada" : "gudang default belum ada");
 
       const customer = b.customerId
         ? await trx.selectFrom("customers").selectAll().where("id", "=", b.customerId).where("is_active", "=", true).forUpdate().executeTakeFirst()

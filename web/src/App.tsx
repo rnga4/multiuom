@@ -189,6 +189,8 @@ function Login({ onLogin }: { onLogin: (me: Me) => void }) {
 function Kasir() {
   const [q, setQ] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
+  const [warehouses, setWarehouses] = useState<{ id: string; code: string; name: string; isDefault: boolean; isActive: boolean }[]>([]);
+  const [saleWarehouseId, setSaleWarehouseId] = useState("");
   const [stockByProduct, setStockByProduct] = useState<Record<string, number>>({});
   const [salesCountByProduct, setSalesCountByProduct] = useState<Record<string, number>>({});
   const [undoCart, setUndoCart] = useState<CartLine[] | null>(null);
@@ -209,11 +211,12 @@ function Kasir() {
 
   useEffect(() => {
     api<Tier[]>("/price-tiers").then(setTiers).catch(() => {});
-    api<{ productId: string; qtyBase: string | number }[]>("/stock")
-      .then((rows) => {
-        const map: Record<string, number> = {};
-        for (const r of rows) map[r.productId] = Number(r.qtyBase ?? 0);
-        setStockByProduct(map);
+    api<{ id: string; code: string; name: string; isDefault: boolean; isActive: boolean }[]>("/warehouses")
+      .then((ws) => {
+        const active = ws.filter((w) => w.isActive);
+        setWarehouses(active);
+        const def = active.find((w) => w.isDefault) ?? active[0];
+        if (def) setSaleWarehouseId((prev) => prev || def.id);
       })
       .catch(() => {});
     api<{ id: string; status?: string }[]>("/sales?limit=100")
@@ -247,6 +250,17 @@ function Kasir() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  useEffect(() => {
+    const stockUrl = saleWarehouseId ? `/stock?warehouseId=${encodeURIComponent(saleWarehouseId)}` : "/stock";
+    api<{ productId: string; qtyBase: string | number }[]>(stockUrl)
+      .then((rows) => {
+        const map: Record<string, number> = {};
+        for (const r of rows) map[r.productId] = Number(r.qtyBase ?? 0);
+        setStockByProduct(map);
+      })
+      .catch(() => {});
+  }, [saleWarehouseId]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -320,6 +334,7 @@ function Kasir() {
         method: "POST",
         body: JSON.stringify({
           id: saleId.current,
+          ...(saleWarehouseId ? { warehouseId: saleWarehouseId } : {}),
           customerId: customer?.id,
           discount: Number(discount || 0),
           items: cart.map((l) => ({ productUnitId: l.unit.id, qty: Number(l.qty), discount: 0 })),
@@ -560,6 +575,19 @@ function Kasir() {
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+
+          {warehouses.length > 0 && (
+            <div className="field">
+              <label>Gudang / Lokasi Stok</label>
+              <select value={saleWarehouseId} onChange={(e) => setSaleWarehouseId(e.target.value)}>
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.code} — {w.name}{w.isDefault ? " (Default)" : ""}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
