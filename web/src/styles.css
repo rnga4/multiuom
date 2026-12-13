@@ -451,3 +451,79 @@ button.link {
   text-decoration: underline;
   width: auto;
 }
+
+/* sub-tabs navigasi Master Data */
+.sub-tabs {
+  display: flex;
+  gap: 0.15rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid #e3e7ec;
+  padding-bottom: 0.4rem;
+}
+.sub-tabs button {
+  border: 0;
+  background: transparent;
+  color: #44505c;
+  padding: 0.4rem 0.75rem;
+  border-radius: 6px;
+  font-weight: 500;
+}
+.sub-tabs button.on {
+  background: #eef5ff;
+  color: #12457f;
+  font-weight: 600;
+}
+
+/* baris satuan dalam form produk */
+.unit-row {
+  border: 1px solid #e3e7ec;
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin: 0.5rem 0;
+  background: #fff;
+}
+.unit-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+.unit-head span {
+  color: #66707a;
+  font-size: 0.85rem;
+}
+.price-row {
+  display: grid;
+  grid-template-columns: 1fr 110px 110px 32px;
+  gap: 0.4rem;
+  align-items: end;
+  margin: 0.3rem 0;
+}
+
+/* checkbox inline */
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: #44505c;
+}
+.checkbox input {
+  width: auto;
+}
+
+/* tombol danger kecil */
+.danger.small {
+  border: 0;
+  background: transparent;
+  color: #a32020;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0 0.4rem;
+}
+
+/* pesan error/info di dalam grid main: selalu satu baris penuh */
+main > .error,
+main > p.muted {
+  grid-column: 1 / -1;
+}

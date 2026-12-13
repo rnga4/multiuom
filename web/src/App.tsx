@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { cartTotal, lineTotal, pickPrice } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
-import { Piutang, Riwayat, Stok } from "./pages";
+import { Master, Piutang, Riwayat, Stok } from "./pages";
 import { Pembelian } from "./purchases";
 
 interface CartLine {
@@ -65,7 +65,7 @@ export default function App() {
   );
 }
 
-type Tab = "kasir" | "riwayat" | "piutang" | "stok" | "pembelian";
+type Tab = "kasir" | "riwayat" | "piutang" | "stok" | "pembelian" | "master";
 
 function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const tabs: [Tab, string][] =
@@ -83,6 +83,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             ["piutang", "Piutang"],
             ["pembelian", "Pembelian"],
             ["stok", "Stok"],
+            ["master", "Master"],
           ];
   const [tab, setTab] = useState<Tab>(tabs[0]![0]);
 
@@ -107,6 +108,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
       {tab === "piutang" && <Piutang />}
       {tab === "pembelian" && <Pembelian me={me} />}
       {tab === "stok" && <Stok me={me} />}
+      {tab === "master" && <Master me={me} />}
     </div>
   );
 }

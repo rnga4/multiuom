@@ -14,6 +14,16 @@ const body = z.object({
 export async function userRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
 
+  app.get("/users", async (req) => {
+    return withTenant(req.user.tid, (trx) =>
+      trx
+        .selectFrom("users")
+        .select(["id", "name", "email", "role", "is_active"])
+        .orderBy("name")
+        .execute(),
+    );
+  });
+
   app.post("/users", async (req, reply) => {
     if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
     const parsed = body.safeParse(req.body);

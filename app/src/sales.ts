@@ -105,6 +105,13 @@ export async function salesRoutes(app: FastifyInstance) {
       });
       const totals = calc(() => cartTotal(lines, b.discount));
 
+      // diskon (header + per item) dibatasi 5% dari harga kotor untuk selain owner/admin
+      const lineDiscounts = lines.reduce((sum, l) => sum + cents(l.discount), 0n);
+      const discountC = cents(totals.discount) + lineDiscounts;
+      const grossC = cents(totals.subtotal) + lineDiscounts;
+      const unlimitedDiscount = req.user.role === "owner" || req.user.role === "admin";
+      if (!unlimitedDiscount && discountC * 100n > grossC * 5n) fail(403, "diskon kasir maksimal 5% dari total, minta owner/admin");
+
       // kunci produk (urut id, anti deadlock) lalu cek stok
       const stocked = [...new Set(lines.filter((l) => l.unit.track_stock).map((l) => l.unit.product_id))].sort();
       for (const productId of stocked) {
@@ -194,6 +201,20 @@ export async function salesRoutes(app: FastifyInstance) {
         await trx
           .insertInto("payments")
           .values({ tenant_id, sale_id: saleId, customer_id: customer?.id ?? null, amount: money(paid), method: b.payment.method, received_by: userId })
+          .execute();
+      }
+
+      if (discountC > 0n) {
+        await trx
+          .insertInto("audit_logs")
+          .values({
+            tenant_id,
+            user_id: userId,
+            action: "sale.discount",
+            entity: "sales",
+            entity_id: saleId,
+            new_data: JSON.stringify({ discount: money(discountC), gross: money(grossC) }),
+          })
           .execute();
       }
 

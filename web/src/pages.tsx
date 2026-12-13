@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { rupiah, tanggal, type Me, type Product, type Receivable, type SaleDetail, type SaleRow, type StockRow } from "./lib";
+import { rupiah, tanggal, type Me, type Product, type Receivable, type SaleDetail, type SaleRow, type StockRow, type Tier, type User, type UserForm, type Customer, type CustomerForm, type ProductForm, type ProductUnitForm } from "./lib";
 
 // ---------- Riwayat + cetak ulang + void ----------
 export function Riwayat({ me }: { me: Me }) {
@@ -248,7 +248,7 @@ export function Stok({ me }: { me: Me }) {
   useEffect(load, []);
 
   const product = products.find((p) => p.id === productId);
-  const stokProduk = stock.find((s) => s.name === product?.name);
+  const stokProduk = stock.find((s) => s.sku === product?.sku);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -360,5 +360,884 @@ export function Stok({ me }: { me: Me }) {
         </form>
       </section>
     </main>
+  );
+}
+
+// =====================================================================
+// Master Data: Produk
+// =====================================================================
+
+export function MasterProduk() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [unitOptions, setUnitOptions] = useState<{ id: string; code: string; name: string }[]>([]);
+  const [tierOptions, setTierOptions] = useState<Tier[]>([]);
+  const [form, setForm] = useState<ProductForm>({
+    sku: "",
+    name: "",
+    baseUnit: "",
+    minStock: 0,
+    costPrice: 0,
+    units: [],
+  });
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    Promise.all([
+      api<Product[]>("/products?limit=100"),
+      api<{ id: string; code: string; name: string }[]>("/units"),
+      api<Tier[]>("/price-tiers"),
+    ])
+      .then(([p, u, t]) => {
+        setProducts(p);
+        setUnitOptions(u);
+        setTierOptions(t);
+      })
+      .catch((err) => setError((err as Error).message));
+  }, []);
+
+  function setFormField<K extends keyof ProductForm>(key: K, value: ProductForm[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function setUnitField(index: number, key: keyof ProductUnitForm, value: string | number | boolean) {
+    setForm((prev) => {
+      const next = [...prev.units];
+      next[index] = { ...next[index]!, [key]: value };
+      return { ...prev, units: next };
+    });
+  }
+
+  function addUnit() {
+    setForm((prev) => ({
+      ...prev,
+      units: [
+        ...prev.units,
+        { unit: "", conversion: 1, barcode: "", isDefaultSale: false, isDefaultPurchase: false, prices: [] },
+      ],
+    }));
+  }
+
+  function removeUnit(index: number) {
+    setForm((prev) => {
+      const next = [...prev.units];
+      next.splice(index, 1);
+      return { ...prev, units: next };
+    });
+  }
+
+  function addPrice(unitIndex: number) {
+    setForm((prev) => {
+      const next = [...prev.units];
+      next[unitIndex] = {
+        ...next[unitIndex]!,
+        prices: [...next[unitIndex]!.prices, { tier: "", minQty: 1, price: 0 }],
+      };
+      return { ...prev, units: next };
+    });
+  }
+
+  function removePrice(unitIndex: number, priceIndex: number) {
+    setForm((prev) => {
+      const next = [...prev.units];
+      next[unitIndex] = {
+        ...next[unitIndex]!,
+        prices: next[unitIndex]!.prices.filter((_, i) => i !== priceIndex),
+      };
+      return { ...prev, units: next };
+    });
+  }
+
+  function setUnitPriceField(unitIndex: number, priceIndex: number, key: "tier" | "minQty" | "price", value: string | number) {
+    setForm((prev) => {
+      const next = [...prev.units];
+      const prices = [...next[unitIndex]!.prices];
+      prices[priceIndex] = { ...prices[priceIndex]!, [key]: value };
+      next[unitIndex] = { ...next[unitIndex]!, prices };
+      return { ...prev, units: next };
+    });
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+
+    // Validasi: satuan dasar wajib ada dengan conversion 1
+    const hasBaseUnit = form.units.some(
+      (u) => u.unit === form.baseUnit && u.conversion === 1
+    );
+    if (!hasBaseUnit) {
+      setError(`Satuan dasar "${form.baseUnit}" wajib ada dengan konversi 1.`);
+      setBusy(false);
+      return;
+    }
+
+    // Validasi: tidak ada kode satuan duplikat
+    const unitCodes = form.units.map((u) => u.unit);
+    if (new Set(unitCodes).size !== unitCodes.length) {
+      setError("Kode satuan tidak boleh duplikat.");
+      setBusy(false);
+      return;
+    }
+
+    // Validasi: maksimal satu default jual dan satu default beli
+    const defaultSaleCount = form.units.filter((u) => u.isDefaultSale).length;
+    const defaultPurchaseCount = form.units.filter((u) => u.isDefaultPurchase).length;
+    if (defaultSaleCount > 1) {
+      setError("Hanya boleh satu satuan default jual.");
+      setBusy(false);
+      return;
+    }
+    if (defaultPurchaseCount > 1) {
+      setError("Hanya boleh satu satuan default beli.");
+      setBusy(false);
+      return;
+    }
+
+    // Validasi: setiap satuan harus memiliki kode dan minimal satu harga
+    for (const u of form.units) {
+      if (!u.unit) {
+        setError("Kode satuan wajib diisi untuk semua baris satuan.");
+        setBusy(false);
+        return;
+      }
+      if (u.prices.length === 0) {
+        setError(`Satuan ${u.unit} wajib memiliki minimal satu harga.`);
+        setBusy(false);
+        return;
+      }
+      for (const pr of u.prices) {
+        if (!pr.tier) {
+          setError(`Tingkat harga wajib diisi untuk satuan ${u.unit}.`);
+          setBusy(false);
+          return;
+        }
+      }
+    }
+
+    setBusy(true);
+    try {
+      await api<{ id: string }>("/products", {
+        method: "POST",
+        body: JSON.stringify(form),
+      });
+      setInfo("Produk tersimpan.");
+      setForm({ sku: "", name: "", baseUnit: "", minStock: 0, costPrice: 0, units: [] });
+      const p = await api<Product[]>("/products?limit=100");
+      setProducts(p);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main>
+      <section className="left">
+        <h3>Daftar Produk</h3>
+        <table className="list">
+          <thead>
+            <tr>
+              <th>SKU</th>
+              <th>Nama</th>
+              <th>Dasar</th>
+              <th className="num">Satuan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {products.map((p) => (
+              <tr key={p.id}>
+                <td>{p.sku}</td>
+                <td>{p.name}</td>
+                <td>{p.baseUnit}</td>
+                <td className="num">{p.units.length}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!products.length && <p className="muted">Belum ada produk.</p>}
+      </section>
+
+      <section className="right">
+        <h3>Tambah Produk</h3>
+        <form className="form" onSubmit={submit}>
+          <label>
+            SKU
+            <input
+              value={form.sku}
+              onChange={(e) => setFormField("sku", e.target.value)}
+              placeholder="mis. SMN-001"
+              required
+            />
+          </label>
+          <label>
+            Nama Produk
+            <input value={form.name} onChange={(e) => setFormField("name", e.target.value)} required />
+          </label>
+          <label>
+            Satuan Dasar
+            <select value={form.baseUnit} onChange={(e) => setFormField("baseUnit", e.target.value)} required>
+              <option value="">— pilih —</option>
+              {unitOptions.map((u) => (
+                <option key={u.id} value={u.code}>
+                  {u.code} · {u.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Min Stok (dasar)
+            <input
+              type="number"
+              min="0"
+              value={form.minStock}
+              onChange={(e) => setFormField("minStock", Number(e.target.value) || 0)}
+            />
+          </label>
+          <label>
+            Harga Pokok (dasar)
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={form.costPrice}
+              onChange={(e) => setFormField("costPrice", Number(e.target.value) || 0)}
+            />
+          </label>
+
+          <h4>Satuan & Harga Awal</h4>
+          {form.units.map((unit, ui) => (
+            <div key={ui} className="unit-row">
+              <div className="unit-head">
+                <span>Satuan {ui + 1}</span>
+                <button type="button" onClick={() => removeUnit(ui)} className="danger small">×</button>
+              </div>
+              <label>
+                Kode Satuan
+                <select
+                  value={unit.unit}
+                  onChange={(e) => setUnitField(ui, "unit", e.target.value)}
+                  required
+                >
+                  <option value="">— pilih —</option>
+                  {unitOptions.map((o) => (
+                    <option key={o.id} value={o.code}>
+                      {o.code} · {o.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Konversi (dasar per 1 satuan)
+                <input
+                  type="number"
+                  min="0.000001"
+                  step="0.000001"
+                  value={String(unit.conversion)}
+                  onChange={(e) => setUnitField(ui, "conversion", Number(e.target.value) || 1)}
+                  required
+                />
+              </label>
+              <label>
+                Barcode (opsional)
+                <input value={unit.barcode} onChange={(e) => setUnitField(ui, "barcode", e.target.value)} />
+              </label>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={unit.isDefaultSale}
+                  onChange={(e) => setUnitField(ui, "isDefaultSale", e.target.checked)}
+                />
+                Default jual
+              </label>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={unit.isDefaultPurchase}
+                  onChange={(e) => setUnitField(ui, "isDefaultPurchase", e.target.checked)}
+                />
+                Default beli
+              </label>
+
+              <h5>Harga per Tingkat</h5>
+              {unit.prices.map((price, pi) => (
+                <div key={pi} className="price-row">
+                  <label>
+                    Tingkat
+                    <select
+                      value={price.tier}
+                      onChange={(e) => setUnitPriceField(ui, pi, "tier", e.target.value)}
+                      required
+                    >
+                      <option value="">— pilih —</option>
+                      {tierOptions.map((t) => (
+                        <option key={t.code} value={t.code}>
+                          {t.code} · {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Min Qty
+                    <input
+                      type="number"
+                      min="1"
+                      value={String(price.minQty)}
+                      onChange={(e) => setUnitPriceField(ui, pi, "minQty", Number(e.target.value) || 1)}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Harga
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={String(price.price)}
+                      onChange={(e) => setUnitPriceField(ui, pi, "price", Number(e.target.value) || 0)}
+                      required
+                    />
+                  </label>
+                  <button type="button" onClick={() => removePrice(ui, pi)} className="danger small">×</button>
+                </div>
+              ))}
+              <button type="button" onClick={() => addPrice(ui)}>+ Harga</button>
+            </div>
+          ))}
+          <button type="button" onClick={addUnit}>+ Satuan</button>
+
+          <button
+            className="pay"
+            disabled={busy || !form.sku || !form.name || !form.baseUnit || form.units.length === 0}
+          >
+            {busy ? "Menyimpan…" : "Simpan Produk"}
+          </button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+// =====================================================================
+// Master Data: Harga
+// =====================================================================
+
+export function MasterHarga() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [tiers, setTiers] = useState<Tier[]>([]);
+  const [selectedProductId, setSelectedProductId] = useState("");
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
+  // Keyed by unitId only (UUID may contain dashes, so never split on "-")
+  const [editedPrices, setEditedPrices] = useState<Map<string, { tier: string; minQty: number; price: number }[]>>(
+    new Map()
+  );
+
+  useEffect(() => {
+    api<Tier[]>("/price-tiers")
+      .then(setTiers)
+      .catch((err) => setError((err as Error).message));
+  }, []);
+
+  async function loadProducts() {
+    const p = await api<Product[]>("/products?limit=200");
+    setProducts(p);
+  }
+
+  useEffect(() => {
+    loadProducts();
+  }, []);
+
+  const product = products.find((p) => p.id === selectedProductId);
+
+  useEffect(() => {
+    if (!product) {
+      setEditedPrices(new Map());
+      return;
+    }
+    const m = new Map<string, { tier: string; minQty: number; price: number }[]>();
+    product.units.forEach((u) => {
+      m.set(
+        u.id,
+        u.prices.map((pr) => ({
+          tier: pr.tier,
+          minQty: Number(pr.minQty),
+          price: Number(pr.price),
+        }))
+      );
+    });
+    setEditedPrices(m);
+  }, [product]);
+
+  function getPrice(unitId: string, tier: string): { tier: string; minQty: number; price: number } | undefined {
+    return editedPrices.get(unitId)?.find((p) => p.tier === tier);
+  }
+
+  function setPriceValue(unitId: string, tier: string, key: "tier" | "minQty" | "price", value: string | number) {
+    const arr = editedPrices.get(unitId) ?? [];
+    const idx = arr.findIndex((p) => p.tier === tier);
+    if (idx < 0) return;
+    const current = arr[idx];
+    if (!current) return;
+    const next = new Map(editedPrices);
+    const nextArr = [...arr];
+    if (key === "tier") {
+      const newTier = value as string;
+      // Jika tier baru sudah ada di unit ini, skip (hindari duplikat)
+      if (nextArr.some((p, i) => i !== idx && p.tier === newTier)) return;
+      nextArr[idx] = { ...current, tier: newTier };
+    } else {
+      nextArr[idx] = { ...current, [key]: value };
+    }
+    next.set(unitId, nextArr);
+    setEditedPrices(next);
+  }
+
+  function addPrice(unitId: string) {
+    const arr = editedPrices.get(unitId) ?? [];
+    const next = new Map(editedPrices);
+    next.set(unitId, [...arr, { tier: "", minQty: 1, price: 0 }]);
+    setEditedPrices(next);
+  }
+
+  function removePrice(unitId: string, tier: string) {
+    const arr = editedPrices.get(unitId) ?? [];
+    const next = new Map(editedPrices);
+    next.set(unitId, arr.filter((p) => p.tier !== tier));
+    setEditedPrices(next);
+  }
+
+  async function savePrices() {
+    if (!product) return;
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const prices: Array<{ productUnitId: string; tier: string; minQty: number; price: number }> = [];
+      editedPrices.forEach((arr, unitId) => {
+        arr.forEach((v) => {
+          prices.push({ productUnitId: unitId, tier: v.tier, minQty: v.minQty, price: v.price });
+        });
+      });
+      await api(`/products/${product.id}/prices`, {
+        method: "PATCH",
+        body: JSON.stringify({ prices }),
+      });
+      setInfo("Harga tersimpan.");
+      loadProducts();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main>
+      {error && <div className="error">{error}</div>}
+      {info && <p className="muted">{info}</p>}
+
+      <section className="left">
+        <h3>Pilih Produk</h3>
+        <label>
+          Cari / pilih produk
+          <select
+            value={selectedProductId}
+            onChange={(e) => setSelectedProductId(e.target.value)}
+          >
+            <option value="">— pilih produk —</option>
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.sku} · {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {!products.length && <p className="muted">Belum ada produk.</p>}
+      </section>
+
+      <section className="right">
+        {!product ? (
+          <p className="muted">Pilih produk untuk mengedit harga.</p>
+        ) : (
+          <>
+            <h3>Ubah Harga: {product.name}</h3>
+            <p className="muted">SKU: {product.sku} · Dasar: {product.baseUnit}</p>
+            <form className="form" onSubmit={(e) => { e.preventDefault(); savePrices(); }}>
+              {product.units.map((u) => {
+                const prices = editedPrices.get(u.id) ?? u.prices.map((pr) => ({
+                  tier: pr.tier,
+                  minQty: Number(pr.minQty),
+                  price: Number(pr.price),
+                }));
+                return (
+                  <div key={u.id} className="unit-row">
+                    <div className="unit-head">
+                      <strong>{u.unit}</strong>
+                      <span className="muted">(×{Number(u.conversion)} {product.baseUnit})</span>
+                      {u.isDefaultSale && <span className="tag-void">default jual</span>}
+                      {u.isDefaultPurchase && <span className="tag-void">default beli</span>}
+                    </div>
+                    <table className="list">
+                      <thead>
+                        <tr>
+                          <th>Tingkat</th>
+                          <th className="num">Min Qty</th>
+                          <th className="num">Harga</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {prices.length > 0 ? (
+                          prices.map((pr) => (
+                            <tr key={pr.tier}>
+                              <td>
+                                <select
+                                  value={pr.tier}
+                                  onChange={(e) => setPriceValue(u.id, pr.tier, "tier", e.target.value)}
+                                >
+                                  <option value="">— pilih —</option>
+                                  {tiers.map((t) => (
+                                    <option key={t.code} value={t.code}>{t.code}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="num">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={String(pr.minQty)}
+                                  onChange={(e) => setPriceValue(u.id, pr.tier, "minQty", Number(e.target.value) || 1)}
+                                />
+                              </td>
+                              <td className="num">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={String(pr.price)}
+                                  onChange={(e) => setPriceValue(u.id, pr.tier, "price", Number(e.target.value) || 0)}
+                                />
+                              </td>
+                              <td>
+                                <button type="button" onClick={() => removePrice(u.id, pr.tier)} className="danger small">
+                                  ×
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr>
+                            <td colSpan={4} className="muted">Belum ada harga.</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                    <button type="button" onClick={() => addPrice(u.id)}>+ Harga</button>
+                  </div>
+                );
+              })}
+              <button
+                className="pay"
+                disabled={busy}
+                onClick={(e) => { e.preventDefault(); savePrices(); }}
+              >
+                {busy ? "Menyimpan…" : "Simpan Harga"}
+              </button>
+            </form>
+          </>
+        )}
+      </section>
+    </main>
+  );
+}
+
+// =====================================================================
+// Master Data: Pelanggan
+// =====================================================================
+
+export function MasterPelanggan() {
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [tiers, setTiers] = useState<Tier[]>([]);
+  const [form, setForm] = useState<CustomerForm>({
+    name: "",
+    phone: "",
+    tier: "",
+    creditLimit: 0,
+    paymentTermDays: 0,
+  });
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    Promise.all([
+      api<Customer[]>("/customers"),
+      api<Tier[]>("/price-tiers"),
+    ])
+      .then(([c, t]) => {
+        setCustomers(c);
+        setTiers(t);
+      })
+      .catch((err) => setError((err as Error).message));
+  }, []);
+
+  function setFormField<K extends keyof CustomerForm>(key: K, value: CustomerForm[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await api<{ id: string }>("/customers", {
+        method: "POST",
+        body: JSON.stringify({
+          name: form.name,
+          phone: form.phone || undefined,
+          tier: form.tier,
+          creditLimit: form.creditLimit,
+          paymentTermDays: form.paymentTermDays,
+        }),
+      });
+      setInfo("Pelanggan tersimpan.");
+      setForm({ name: "", phone: "", tier: "", creditLimit: 0, paymentTermDays: 0 });
+      const c = await api<Customer[]>("/customers");
+      setCustomers(c);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main>
+      {error && <div className="error">{error}</div>}
+      {info && <p className="muted">{info}</p>}
+
+      <section className="left">
+        <h3>Daftar Pelanggan</h3>
+        <table className="list">
+          <thead>
+            <tr>
+              <th>Nama</th>
+              <th>Telepon</th>
+              <th>Tingkat</th>
+              <th className="num">Limit Piutang</th>
+              <th className="num">Tempo (hari)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {customers.map((c) => (
+              <tr key={c.id}>
+                <td>{c.name}</td>
+                <td>{c.phone ?? "—"}</td>
+                <td>{c.tier ?? "—"}</td>
+                <td className="num">{rupiah(c.creditLimit)}</td>
+                <td className="num">{c.paymentTermDays}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!customers.length && <p className="muted">Belum ada pelanggan.</p>}
+      </section>
+
+      <section className="right">
+        <h3>Tambah Pelanggan</h3>
+        <form className="form" onSubmit={submit}>
+          <label>
+            Nama
+            <input value={form.name} onChange={(e) => setFormField("name", e.target.value)} required />
+          </label>
+          <label>
+            Telepon
+            <input value={form.phone} onChange={(e) => setFormField("phone", e.target.value)} />
+          </label>
+          <label>
+            Tingkat Harga Default
+            <select value={form.tier} onChange={(e) => setFormField("tier", e.target.value)} required>
+              <option value="">— pilih —</option>
+              {tiers.map((t) => (
+                <option key={t.code} value={t.code}>{t.code} · {t.name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Limit Piutang (Rp)
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={String(form.creditLimit)}
+              onChange={(e) => setFormField("creditLimit", Number(e.target.value) || 0)}
+            />
+          </label>
+          <label>
+            Jatuh Tempo (hari)
+            <input
+              type="number"
+              min="0"
+              value={String(form.paymentTermDays)}
+              onChange={(e) => setFormField("paymentTermDays", Number(e.target.value) || 0)}
+            />
+          </label>
+          <button className="pay" disabled={busy || !form.name || !form.tier}>
+            {busy ? "Menyimpan…" : "Simpan Pelanggan"}
+          </button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+// =====================================================================
+// Master Data: User
+// =====================================================================
+
+export function MasterUser() {
+  const [users, setUsers] = useState<User[]>([]);
+  const [form, setForm] = useState<UserForm>({
+    email: "",
+    name: "",
+    password: "",
+    role: "cashier",
+  });
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api<User[]>("/users")
+      .then(setUsers)
+      .catch((err) => setError((err as Error).message));
+  }, []);
+
+  function setFormField<K extends keyof UserForm>(key: K, value: UserForm[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await api<{ id: string }>("/users", {
+        method: "POST",
+        body: JSON.stringify(form),
+      });
+      setInfo("Akun tersimpan.");
+      setForm({ email: "", name: "", password: "", role: "cashier" });
+      const u = await api<User[]>("/users");
+      setUsers(u);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main>
+      {error && <div className="error">{error}</div>}
+      {info && <p className="muted">{info}</p>}
+
+      <section className="left">
+        <h3>Daftar Akun</h3>
+        <table className="list">
+          <thead>
+            <tr>
+              <th>Nama</th>
+              <th>Email</th>
+              <th>Role</th>
+              <th>Aktif</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.map((u) => (
+              <tr key={u.id}>
+                <td>{u.name}</td>
+                <td>{u.email}</td>
+                <td>{u.role}</td>
+                <td>{u.is_active ? "Ya" : "Tidak"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!users.length && <p className="muted">Belum ada akun.</p>}
+      </section>
+
+      <section className="right">
+        <h3>Tambah Akun Kasir / Gudang</h3>
+        <form className="form" onSubmit={submit}>
+          <label>
+            Email
+            <input type="email" value={form.email} onChange={(e) => setFormField("email", e.target.value)} required />
+          </label>
+          <label>
+            Nama
+            <input value={form.name} onChange={(e) => setFormField("name", e.target.value)} required />
+          </label>
+          <label>
+            Password (min 8 karakter)
+            <input type="password" value={form.password} onChange={(e) => setFormField("password", e.target.value)} required />
+          </label>
+          <label>
+            Role
+            <select value={form.role} onChange={(e) => setFormField("role", e.target.value as UserForm["role"])} required>
+              <option value="cashier">Kasir</option>
+              <option value="warehouse">Gudang</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <button className="pay" disabled={busy || !form.email || !form.name || !form.password}>
+            {busy ? "Menyimpan…" : "Simpan Akun"}
+          </button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+// =====================================================================
+// Master Data: Wrapper
+// =====================================================================
+
+export function Master({ me }: { me: Me }) {
+  const [tab, setTab] = useState<"produk" | "harga" | "pelanggan" | "user">("produk");
+
+  const tabs: [string, string][] = [
+    ["produk", "Produk"],
+    ["harga", "Harga"],
+    ["pelanggan", "Pelanggan"],
+    ["user", "Akun"],
+  ];
+
+  return (
+    <div>
+      <nav className="sub-tabs">
+        {tabs.map(([id, label]) => (
+          <button
+            key={id}
+            className={tab === id ? "on" : ""}
+            onClick={() => setTab(id as "produk" | "harga" | "pelanggan" | "user")}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {tab === "produk" && <MasterProduk />}
+      {tab === "harga" && <MasterHarga />}
+      {tab === "pelanggan" && <MasterPelanggan />}
+      {tab === "user" && <MasterUser />}
+    </div>
   );
 }

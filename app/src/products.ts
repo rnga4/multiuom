@@ -5,7 +5,7 @@ import { withTenant } from "./db.js";
 
 const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 
 const code = z.string().trim().min(1).max(20);
@@ -38,7 +38,7 @@ const createBody = z
         z.object({
           unit: code,
           conversion: z.number().positive().max(1e9),
-          barcode: z.string().trim().min(1).max(64).optional(),
+          barcode: z.string().trim().max(64).optional(),
           isDefaultSale: z.boolean().default(false),
           isDefaultPurchase: z.boolean().default(false),
           prices: z.array(z.object({ tier: code, minQty: z.number().positive().default(1), price: money })).default([]),
@@ -58,6 +58,16 @@ function fail400(message: string): never {
 
 export async function productRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
+
+  app.get("/units", async (req) =>
+    withTenant(req.user.tid, (trx) =>
+      trx
+        .selectFrom("units")
+        .select(["id", "code", "name"])
+        .orderBy("code")
+        .execute(),
+    ),
+  );
 
   app.get("/price-tiers", async (req) =>
     withTenant(req.user.tid, (trx) =>
@@ -168,7 +178,7 @@ export async function productRoutes(app: FastifyInstance) {
               product_id: product.id,
               unit_id: unitId(u.unit),
               conversion: u.conversion,
-              barcode: u.barcode ?? null,
+              barcode: u.barcode || null,
               is_default_sale: u.isDefaultSale,
               is_default_purchase: u.isDefaultPurchase,
             })

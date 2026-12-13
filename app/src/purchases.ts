@@ -1,5 +1,5 @@
 import { lineTotal, toBaseQty } from "@multi-uom/shared";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sql } from "kysely";
 import { z } from "zod";
 import { requireAuth } from "./auth.js";
@@ -42,8 +42,12 @@ const ownerOnly = (role: string) => role === "owner" || role === "admin";
 
 export async function purchaseRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
+  // data harga beli dan hutang: hanya owner/admin (kasir dan gudang tidak boleh lihat harga pokok)
+  const staffOnly = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!ownerOnly(req.user.role)) return reply.code(403).send({ error: "forbidden" });
+  };
 
-  app.get("/suppliers", async (req, reply) => {
+  app.get("/suppliers", { preHandler: staffOnly }, async (req, reply) => {
     const query = listQuery.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
     const like = `%${query.data.q.replace(/[\\%_]/g, "\\$&")}%`;
@@ -170,7 +174,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
             ref_type: "purchase",
             ref_id: b.id,
             // harga pokok per satuan dasar (mis. per kg), bukan per unit beli
-            unit_cost: Number((Number(l.unitCost) / Number(l.conversion)).toFixed(4)),
+            unit_cost: sql<string>`round(${l.unitCost.toFixed(2)}::numeric / ${l.conversion}::numeric, 4)`,
             created_by: userId,
             note: `beli ${poNo}`,
           })),
@@ -181,7 +185,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
       for (const l of lines) {
         await trx
           .updateTable("products")
-          .set({ cost_price: Number((Number(l.unitCost) / Number(l.conversion)).toFixed(2)) })
+          .set({ cost_price: sql<number>`round(${l.unitCost.toFixed(2)}::numeric / ${l.conversion}::numeric, 4)` })
           .where("id", "=", l.product_id)
           .execute();
       }
@@ -211,7 +215,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
     return reply.code(result.duplicate ? 200 : 201).send(result);
   });
 
-  app.get("/purchases", async (req, reply) => {
+  app.get("/purchases", { preHandler: staffOnly }, async (req, reply) => {
     const query = listQuery.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
     const { q, limit } = query.data;
@@ -232,7 +236,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
     });
   });
 
-  app.get("/purchases/:id", async (req, reply) => {
+  app.get("/purchases/:id", { preHandler: staffOnly }, async (req, reply) => {
     const p = idParams.safeParse(req.params);
     if (!p.success) return reply.code(400).send({ error: "id tidak valid" });
     return withTenant(req.user.tid, async (trx) => {
@@ -334,6 +338,19 @@ export async function purchaseRoutes(app: FastifyInstance) {
       if (!purchase) fail(404, "pembelian tidak ada");
       if (purchase.status !== "received") fail(409, "pembelian sudah dibatalkan");
 
+      // kunci produk (urut id, sama seperti penjualan) lalu pastikan stok cukup untuk ditarik kembali
+      const { rows: back } = await sql<{ product_id: string; warehouse_id: string; qty: string }>`
+        select product_id, warehouse_id, sum(quantity_base)::text as qty from stock_movements
+        where ref_type = 'purchase' and ref_id = ${id} and movement_type = 'purchase_in'
+        group by product_id, warehouse_id order by product_id`.execute(trx);
+      for (const r of back) {
+        await trx.selectFrom("products").select("id").where("id", "=", r.product_id).forNoKeyUpdate().execute();
+        const { rows } = await sql<{ ok: boolean }>`
+          select coalesce(sum(quantity_base), 0) >= ${r.qty}::numeric as ok from stock_movements
+          where product_id = ${r.product_id} and warehouse_id = ${r.warehouse_id}`.execute(trx);
+        if (!rows[0]?.ok) fail(409, "stok sudah terpakai, pembelian tidak bisa dibatalkan");
+      }
+
       await trx.updateTable("purchases").set({ status: "cancelled" }).where("id", "=", id).execute();
       await trx
         .updateTable("purchase_payments")
@@ -361,7 +378,7 @@ export async function purchaseRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.get("/payables", async (req) =>
+  app.get("/payables", { preHandler: staffOnly }, async (req) =>
     withTenant(req.user.tid, async (trx) => {
       const { rows } = await sql`
         select v.purchase_id as "purchaseId", v.po_no as "poNo", s.name as supplier,

@@ -9,6 +9,7 @@ export interface ProductUnit {
   conversion: string;
   barcode: string | null;
   isDefaultSale: boolean;
+  isDefaultPurchase: boolean;
   prices: Price[];
 }
 export interface Product {
@@ -73,6 +74,47 @@ export interface Supplier {
   name: string;
   phone: string | null;
   address: string | null;
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  role: "owner" | "admin" | "cashier" | "warehouse";
+  is_active: boolean;
+}
+
+export interface UserForm {
+  email: string;
+  name: string;
+  password: string;
+  role: "owner" | "admin" | "cashier" | "warehouse";
+}
+
+export interface CustomerForm {
+  name: string;
+  phone: string;
+  tier: string;
+  creditLimit: number;
+  paymentTermDays: number;
+}
+
+export interface ProductUnitForm {
+  unit: string;
+  conversion: number;
+  barcode: string;
+  isDefaultSale: boolean;
+  isDefaultPurchase: boolean;
+  prices: { tier: string; minQty: number; price: number }[];
+}
+
+export interface ProductForm {
+  sku: string;
+  name: string;
+  baseUnit: string;
+  minStock: number;
+  costPrice: number;
+  units: ProductUnitForm[];
 }
 export interface PurchaseRow {
   id: string;

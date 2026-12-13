@@ -10,12 +10,16 @@ export default defineConfig({
     proxy: {
       "/auth": api,
       "/products": api,
+      "/units": api,
       "/price-tiers": api,
       "/customers": api,
       "/sales": api,
       "/stock": api,
       "/receivables": api,
       "/users": api,
+      "/suppliers": api,
+      "/purchases": api,
+      "/payables": api,
     },
   },
 });
