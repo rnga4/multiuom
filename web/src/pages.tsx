@@ -4,7 +4,7 @@ import { notifyError, notifySuccess } from "./feedback";
 import { ReasonDialog } from "./confirm-dialog";
 import { getReceiptPaperWidth, printReceipt, saveReceiptPaperWidth, type ReceiptPaperWidth } from "./printing";
 import { ReceiptPrintBrand, ReceiptPrintFooter } from "./receipt-print";
-import { rupiah, tanggal, type Me, type Product, type Receivable, type SaleDetail, type SaleRow, type StockLocation, type StockRow, type Tier, type User, type UserForm, type Customer, type CustomerForm, type ProductForm, type ProductUnitForm } from "./lib";
+import { rupiah, tanggal, type Me, type Product, type Receivable, type ReceivablesResponse, type SaleDetail, type SaleRow, type StockLocation, type StockRow, type Tier, type User, type UserForm, type Customer, type CustomerForm, type ProductForm, type ProductUnitForm } from "./lib";
 
 function paymentMethodName(method: string): string {
   const labels: Record<string, string> = { cash: "Tunai", transfer: "Transfer", qris: "QRIS", other: "Lainnya" };
@@ -15,21 +15,7 @@ function localDateKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function outstandingTotal(rows: Receivable[]): string {
-  const cents = rows.reduce((sum, row) => {
-    const [whole = "0", fraction = ""] = row.outstanding.split(".");
-    return sum + BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2));
-  }, 0n);
-  return `${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
-}
-
 type ReceivableFilter = "all" | "not-due" | "due-today" | "overdue" | "no-date";
-
-function overdueDays(dueDate: string, today: string): number {
-  const due = new Date(`${dueDate}T00:00:00Z`).getTime();
-  const current = new Date(`${today}T00:00:00Z`).getTime();
-  return Math.max(0, Math.floor((current - due) / 86_400_000));
-}
 
 // ---------- Riwayat + cetak ulang + void ----------
 export function Riwayat({ me }: { me: Me }) {
@@ -288,17 +274,70 @@ export function Riwayat({ me }: { me: Me }) {
 // ---------- Piutang + terima cicilan ----------
 export function Piutang() {
   const [rows, setRows] = useState<Receivable[]>([]);
+  const [totalRows, setTotalRows] = useState(0);
+  const [summary, setSummary] = useState<ReceivablesResponse["summary"]>({
+    totalOutstanding: "0", notDueAmount: "0", notDueCount: "0",
+    overdue1to30Amount: "0", overdue1to30Count: "0",
+    overdue31to60Amount: "0", overdue31to60Count: "0",
+    overdueOver60Amount: "0", overdueOver60Count: "0",
+  });
   const [filter, setFilter] = useState<ReceivableFilter>("all");
   const [error, setError] = useState("");
+  const [loadingRows, setLoadingRows] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [, setInfo] = useState("");
   const payIds = useRef<Record<string, string>>({});
+  const requestId = useRef(0);
+  const pageSize = 50;
 
-  function load() {
-    api<Receivable[]>("/receivables")
-      .then(setRows)
-      .catch((err) => setError((err as Error).message));
+  useEffect(() => {
+    const currentRequest = ++requestId.current;
+    const params = new URLSearchParams({ filter, limit: String(pageSize), offset: "0" });
+    setRows([]);
+    setTotalRows(0);
+    setLoadingRows(true);
+    setLoadingMore(false);
+    setError("");
+    api<ReceivablesResponse>(`/receivables?${params.toString()}`)
+      .then((result) => {
+        if (currentRequest !== requestId.current) return;
+        setRows(result.items);
+        setTotalRows(Number(result.total));
+        setSummary(result.summary);
+      })
+      .catch((err) => {
+        if (currentRequest === requestId.current) setError((err as Error).message);
+      })
+      .finally(() => {
+        if (currentRequest === requestId.current) setLoadingRows(false);
+      });
+    return () => {
+      if (currentRequest === requestId.current) requestId.current++;
+    };
+  }, [filter, reloadKey]);
+
+  async function loadMore() {
+    if (loadingMore || loadingRows || rows.length >= totalRows) return;
+    const currentRequest = requestId.current;
+    setLoadingMore(true);
+    setError("");
+    const params = new URLSearchParams({ filter, limit: String(pageSize), offset: String(rows.length) });
+    try {
+      const result = await api<ReceivablesResponse>(`/receivables?${params.toString()}`);
+      if (currentRequest !== requestId.current) return;
+      setRows((previous) => [...previous, ...result.items]);
+      setTotalRows(Number(result.total));
+      setSummary(result.summary);
+    } catch (err) {
+      if (currentRequest === requestId.current) {
+        setError((err as Error).message);
+        notifyError("Gagal memuat piutang berikutnya", err);
+      }
+    } finally {
+      if (currentRequest === requestId.current) setLoadingMore(false);
+    }
   }
-  useEffect(load, []);
 
   async function pay(r: Receivable, amount: string, method: string) {
     setError("");
@@ -313,40 +352,25 @@ export function Piutang() {
       delete payIds.current[r.saleId];
       setInfo(`Pembayaran ${rupiah(amount)} untuk ${r.invoiceNo} tersimpan.`);
       notifySuccess("Pembayaran piutang tersimpan", `${r.invoiceNo} · ${rupiah(amount)}`);
-      load();
+      setReloadKey((key) => key + 1);
     } catch (err) {
       setError((err as Error).message);
       notifyError("Pembayaran piutang gagal", err);
     }
   }
 
-  const today = localDateKey(new Date());
-  const filteredRows = rows.filter((row) => {
-    if (filter === "not-due") return row.dueDate !== null && row.dueDate > today;
-    if (filter === "due-today") return row.dueDate === today;
-    if (filter === "overdue") return row.dueDate !== null && row.dueDate < today;
-    if (filter === "no-date") return row.dueDate === null;
-    return true;
-  });
-  const overdue = rows.filter((row) => row.dueDate !== null && row.dueDate < today);
-  const notOverdue = rows.filter((row) => row.dueDate === null || row.dueDate >= today);
-  const overdue1to30 = overdue.filter((row) => overdueDays(row.dueDate!, today) <= 30);
-  const overdue31to60 = overdue.filter((row) => overdueDays(row.dueDate!, today) >= 31 && overdueDays(row.dueDate!, today) <= 60);
-  const overdueOver60 = overdue.filter((row) => overdueDays(row.dueDate!, today) > 60);
-  const total = outstandingTotal(rows);
-
   return (
     <div className="page single">
       <section className="left">
         <h3>
-          Piutang <span className="muted">total {rupiah(total)}</span>
+          Piutang <span className="muted">total {rupiah(summary.totalOutstanding)}</span>
         </h3>
         {error && <div className="error">{error}</div>}
         <div className="receivable-summary-grid">
-          <div><span>Belum terlambat</span><b>{rupiah(outstandingTotal(notOverdue))}</b><small>{notOverdue.length} tagihan</small></div>
-          <div><span>Terlambat 1–30 hari</span><b>{rupiah(outstandingTotal(overdue1to30))}</b><small>{overdue1to30.length} tagihan</small></div>
-          <div><span>Terlambat 31–60 hari</span><b>{rupiah(outstandingTotal(overdue31to60))}</b><small>{overdue31to60.length} tagihan</small></div>
-          <div><span>Terlambat &gt;60 hari</span><b>{rupiah(outstandingTotal(overdueOver60))}</b><small>{overdueOver60.length} tagihan</small></div>
+          <div><span>Belum terlambat</span><b>{rupiah(summary.notDueAmount)}</b><small>{Number(summary.notDueCount)} tagihan</small></div>
+          <div><span>Terlambat 1–30 hari</span><b>{rupiah(summary.overdue1to30Amount)}</b><small>{Number(summary.overdue1to30Count)} tagihan</small></div>
+          <div><span>Terlambat 31–60 hari</span><b>{rupiah(summary.overdue31to60Amount)}</b><small>{Number(summary.overdue31to60Count)} tagihan</small></div>
+          <div><span>Terlambat &gt;60 hari</span><b>{rupiah(summary.overdueOver60Amount)}</b><small>{Number(summary.overdueOver60Count)} tagihan</small></div>
         </div>
         <label className="receivable-filter">Tampilkan
           <select value={filter} onChange={(event) => setFilter(event.target.value as ReceivableFilter)}>
@@ -357,11 +381,11 @@ export function Piutang() {
             <option value="no-date">Tanpa tanggal jatuh tempo</option>
           </select>
         </label>
-        {!rows.length && <p className="muted">Tidak ada piutang.</p>}
-        {!!rows.length && !filteredRows.length && <p className="muted">Tidak ada tagihan untuk filter ini.</p>}
-        {filteredRows.map((r) => (
+        {!rows.length && <p className="muted">{loadingRows ? "Memuat piutang…" : "Tidak ada tagihan untuk filter ini."}</p>}
+        {rows.map((r) => (
           <PayRow key={r.saleId} r={r} onPay={pay} />
         ))}
+        {!loadingRows && rows.length < totalRows && <button type="button" className="master-load-more" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Memuat…" : `Muat ${Math.min(pageSize, totalRows - rows.length)} piutang berikutnya`}</button>}
       </section>
     </div>
   );

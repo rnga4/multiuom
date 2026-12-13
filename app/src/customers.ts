@@ -27,6 +27,32 @@ const params = z.object({ id: z.string().uuid() });
 const customerPatchBody = customerBody.partial().extend({
   isActive: z.boolean().optional(),
 });
+interface ReceivableRow {
+  saleId: string;
+  invoiceNo: string;
+  customer: string;
+  total: string;
+  paid: string;
+  outstanding: string;
+  dueDate: string | null;
+}
+interface ReceivableSummary {
+  totalOutstanding: string;
+  notDueAmount: string;
+  notDueCount: string;
+  overdue1to30Amount: string;
+  overdue1to30Count: string;
+  overdue31to60Amount: string;
+  overdue31to60Count: string;
+  overdueOver60Amount: string;
+  overdueOver60Count: string;
+}
+const emptyReceivableSummary: ReceivableSummary = {
+  totalOutstanding: "0", notDueAmount: "0", notDueCount: "0",
+  overdue1to30Amount: "0", overdue1to30Count: "0",
+  overdue31to60Amount: "0", overdue31to60Count: "0",
+  overdueOver60Amount: "0", overdueOver60Count: "0",
+};
 
 export async function customerRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
@@ -132,16 +158,68 @@ export async function customerRoutes(app: FastifyInstance) {
     return reply.send(updated);
   });
 
-  app.get("/receivables", async (req) =>
-    withTenant(req.user.tid, async (trx) => {
-      const { rows } = await sql`
-        select r.sale_id as "saleId", r.invoice_no as "invoiceNo", c.name as customer,
-               r.total::text, r.paid::text, r.outstanding::text, r.due_date::text as "dueDate"
-        from v_receivables r join customers c on c.id = r.customer_id
-        order by r.due_date, r.sold_at`.execute(trx);
-      return rows;
-    }),
-  );
+  app.get("/receivables", async (req, reply) => {
+    const query = z.object({
+      filter: z.enum(["all", "not-due", "due-today", "overdue", "no-date"]).default("all"),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+    }).safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "filter piutang tidak valid" });
+    return withTenant(req.user.tid, async (trx) => {
+      const { rows } = await sql<{
+        total: string;
+        items: ReceivableRow[];
+        summary: ReceivableSummary;
+      }>`
+        with today as materialized (
+          select (now() at time zone 'Asia/Jakarta')::date as day
+        ), receivables as materialized (
+          select r.sale_id, r.invoice_no, c.name as customer, r.total, r.paid,
+                 r.outstanding, r.due_date, r.sold_at
+          from v_receivables r
+          join customers c on c.id = r.customer_id
+        ), summary as (
+          select
+            coalesce(sum(outstanding), 0)::text as total_outstanding,
+            coalesce(sum(outstanding) filter (where due_date is null or due_date >= today.day), 0)::text as not_due_amount,
+            count(*) filter (where due_date is null or due_date >= today.day)::text as not_due_count,
+            coalesce(sum(outstanding) filter (where due_date < today.day and due_date >= today.day - 30), 0)::text as overdue_1_30_amount,
+            count(*) filter (where due_date < today.day and due_date >= today.day - 30)::text as overdue_1_30_count,
+            coalesce(sum(outstanding) filter (where due_date < today.day - 30 and due_date >= today.day - 60), 0)::text as overdue_31_60_amount,
+            count(*) filter (where due_date < today.day - 30 and due_date >= today.day - 60)::text as overdue_31_60_count,
+            coalesce(sum(outstanding) filter (where due_date < today.day - 60), 0)::text as overdue_60_amount,
+            count(*) filter (where due_date < today.day - 60)::text as overdue_60_count
+          from receivables cross join today
+        ), filtered as materialized (
+          select receivables.* from receivables cross join today
+          where (${query.data.filter} = 'all'
+            or (${query.data.filter} = 'not-due' and due_date > today.day)
+            or (${query.data.filter} = 'due-today' and due_date = today.day)
+            or (${query.data.filter} = 'overdue' and due_date < today.day)
+            or (${query.data.filter} = 'no-date' and due_date is null))
+        ), page as (
+          select * from filtered order by due_date, sold_at, sale_id
+          limit ${query.data.limit} offset ${query.data.offset}
+        )
+        select
+          (select count(*)::text from filtered) as total,
+          json_build_object(
+            'totalOutstanding', summary.total_outstanding,
+            'notDueAmount', summary.not_due_amount, 'notDueCount', summary.not_due_count,
+            'overdue1to30Amount', summary.overdue_1_30_amount, 'overdue1to30Count', summary.overdue_1_30_count,
+            'overdue31to60Amount', summary.overdue_31_60_amount, 'overdue31to60Count', summary.overdue_31_60_count,
+            'overdueOver60Amount', summary.overdue_60_amount, 'overdueOver60Count', summary.overdue_60_count
+          ) as summary,
+          coalesce((select json_agg(json_build_object(
+            'saleId', sale_id, 'invoiceNo', invoice_no, 'customer', customer,
+            'total', total::text, 'paid', paid::text, 'outstanding', outstanding::text,
+            'dueDate', due_date::text
+          ) order by due_date, sold_at, sale_id) from page), '[]'::json) as items
+        from summary
+      `.execute(trx);
+      return rows[0] ?? { total: "0", items: [], summary: emptyReceivableSummary };
+    });
+  });
 
   app.post("/sales/:id/payments", async (req, reply) => {
     if (req.user.role === "warehouse") return reply.code(403).send({ error: "forbidden" });

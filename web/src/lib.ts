@@ -66,6 +66,21 @@ export interface Receivable {
   outstanding: string;
   dueDate: string | null;
 }
+export interface ReceivablesResponse {
+  items: Receivable[];
+  total: string;
+  summary: {
+    totalOutstanding: string;
+    notDueAmount: string;
+    notDueCount: string;
+    overdue1to30Amount: string;
+    overdue1to30Count: string;
+    overdue31to60Amount: string;
+    overdue31to60Count: string;
+    overdueOver60Amount: string;
+    overdueOver60Count: string;
+  };
+}
 export interface StockRow {
   productId: string;
   sku: string;

@@ -389,14 +389,38 @@ export async function purchaseRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.get("/payables", { preHandler: staffOnly }, async (req) =>
-    withTenant(req.user.tid, async (trx) => {
-      const { rows } = await sql`
-        select v.purchase_id as "purchaseId", v.po_no as "poNo", s.name as supplier,
-               v.total::text, v.paid::text, v.outstanding::text, v.due_date::text as "dueDate"
-        from v_payables v join suppliers s on s.id = v.supplier_id
-        order by v.due_date nulls last, v.order_date`.execute(trx);
-      return rows;
-    }),
-  );
+  app.get("/payables", { preHandler: staffOnly }, async (req, reply) => {
+    const query = z.object({
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+    }).safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "pagination hutang tidak valid" });
+    return withTenant(req.user.tid, async (trx) => {
+      const { rows } = await sql<{
+        total: string;
+        totalOutstanding: string;
+        items: { purchaseId: string; poNo: string; supplier: string; total: string; paid: string; outstanding: string; dueDate: string | null }[];
+      }>`
+        with payables as materialized (
+          select v.purchase_id, v.po_no, s.name as supplier, v.total, v.paid,
+                 v.outstanding, v.due_date, v.order_date
+          from v_payables v
+          join suppliers s on s.id = v.supplier_id
+        ), page as (
+          select * from payables
+          order by due_date nulls last, order_date, purchase_id
+          limit ${query.data.limit} offset ${query.data.offset}
+        )
+        select
+          (select count(*)::text from payables) as total,
+          (select coalesce(sum(outstanding), 0)::text from payables) as "totalOutstanding",
+          coalesce((select json_agg(json_build_object(
+            'purchaseId', purchase_id, 'poNo', po_no, 'supplier', supplier,
+            'total', total::text, 'paid', paid::text, 'outstanding', outstanding::text,
+            'dueDate', due_date::text
+          ) order by due_date nulls last, order_date, purchase_id) from page), '[]'::json) as items
+      `.execute(trx);
+      return rows[0] ?? { total: "0", totalOutstanding: "0", items: [] };
+    });
+  });
 }

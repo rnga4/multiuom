@@ -312,8 +312,16 @@ export async function salesRoutes(app: FastifyInstance) {
         .offset(offset);
       if (q) select = select.where((eb) => eb.or([eb("sales.invoice_no", "ilike", like), eb("customers.name", "ilike", like)]));
       if (status !== "all") select = select.where("sales.status", "=", status);
-      if (from) select = select.where(sql<boolean>`(sales.sold_at at time zone 'Asia/Jakarta')::date >= ${from}::date`, "=", true);
-      if (to) select = select.where(sql<boolean>`(sales.sold_at at time zone 'Asia/Jakarta')::date <= ${to}::date`, "=", true);
+      if (from) select = select.where(
+        "sales.sold_at",
+        ">=",
+        sql<Date>`${from}::date::timestamp at time zone 'Asia/Jakarta'`,
+      );
+      if (to) select = select.where(
+        "sales.sold_at",
+        "<",
+        sql<Date>`(${to}::date + 1)::timestamp at time zone 'Asia/Jakarta'`,
+      );
       return select.execute();
     });
   });
