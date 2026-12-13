@@ -972,3 +972,30 @@ button.pill.on {
   .dash-kpi-value { font-size: 1.25rem; }
   .dash-panels { grid-template-columns: 1fr; }
 }
+
+/* ---------- Dashboard: grafik & panel tambahan ---------- */
+.dash-panel.is-wide { grid-column: 1 / -1; }
+.dash-panel { min-width: 0; }
+.dash-chart-wrap { width: 100%; overflow: hidden; }
+.dash-chart { display: block; }
+.dash-chart text { fill: var(--muted); font-size: 12px; }
+.dash-chart .grid { stroke: var(--border); stroke-width: 1; }
+.dash-chart .bar { fill: var(--primary); opacity: 0.55; }
+.dash-chart .bar.is-today { opacity: 1; }
+.dash-chart .bar:hover { opacity: 0.85; }
+
+.dash-bar.is-primary > i { background: var(--primary); }
+.dash-rank { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.dash-rank li { display: grid; gap: 4px; }
+.dash-rank-head { display: flex; justify-content: space-between; gap: 12px; font-size: 0.92rem; }
+
+.dash-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 10px; }
+.dash-split > div {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.dash-split b { font-size: 1.05rem; font-variant-numeric: tabular-nums; }

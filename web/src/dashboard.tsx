@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { rupiah, tanggal } from "./lib";
+import { OverduePanel, SalesChart, TopProducts, type DailyPoint, type OverdueData, type TopProduct } from "./dashboard-charts";
 
 interface DashboardSummary {
   salesToday: { total: string; count: number };
@@ -28,6 +29,9 @@ interface DashboardSummary {
     status: string;
     soldAt: string;
   }[];
+  salesDaily: DailyPoint[];
+  topProducts30d: TopProduct[];
+  overdue: OverdueData;
 }
 
 const REFRESH_MS = 60_000;
@@ -185,6 +189,9 @@ export function OwnerDashboard() {
           </section>
 
           <div className="dash-panels">
+            <SalesChart data={data.salesDaily} />
+            <TopProducts items={data.topProducts30d} />
+            <OverduePanel data={data.overdue} />
             <section className="dash-panel">
               <h3>Stok Menipis / Habis</h3>
               <div className="dash-table-wrap">
