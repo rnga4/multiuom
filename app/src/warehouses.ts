@@ -23,6 +23,12 @@ const transferSchema = z
   })
   .refine((b) => b.fromWarehouseId !== b.toWarehouseId, "gudang asal dan tujuan tidak boleh sama");
 
+const updateWarehouseSchema = z.object({
+  name: z.string().trim().min(2, "nama gudang wajib diisi").max(100).optional(),
+  address: z.string().trim().max(250).optional().nullable(),
+  isActive: z.boolean().optional(),
+});
+
 export async function warehouseRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
 
@@ -79,6 +85,53 @@ export async function warehouseRoutes(app: FastifyInstance) {
     });
 
     return reply.code(201).send(created);
+  });
+
+  app.patch("/warehouses/:id", async (req, reply) => {
+    if (req.user.role !== "owner" && req.user.role !== "admin") {
+      return reply.code(403).send({ error: "forbidden" });
+    }
+    const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
+    if (!id.success) return reply.code(400).send({ error: "id gudang tidak valid" });
+    const parsed = updateWarehouseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues.map((i) => i.message).join(", ") });
+    }
+    const { name, address, isActive } = parsed.data;
+    const { tid: tenant_id, sub: userId } = req.user;
+
+    const updated = await withTenant(tenant_id, async (trx) => {
+      const current = await trx
+        .selectFrom("warehouses")
+        .select(["id", "name", "address", "is_default as isDefault", "is_active as isActive"])
+        .where("id", "=", id.data)
+        .executeTakeFirst();
+      if (!current) fail(404, "gudang tidak ditemukan");
+      if (isActive === false && current.isDefault) {
+        fail(400, "gudang default tidak boleh dinonaktifkan");
+      }
+
+      const patch: { name?: string; address?: string | null; is_active?: boolean } = {};
+      if (name !== undefined) patch.name = name;
+      if (address !== undefined) patch.address = address && address.length > 0 ? address : null;
+      if (isActive !== undefined) patch.is_active = isActive;
+
+      const row = await trx
+        .updateTable("warehouses")
+        .set(patch)
+        .where("id", "=", id.data)
+        .returning(["id", "code", "name", "address", "is_default as isDefault", "is_active as isActive"])
+        .executeTakeFirstOrThrow();
+
+      await trx
+        .insertInto("audit_logs")
+        .values({ tenant_id, user_id: userId, action: "warehouse.update", entity: "warehouses", entity_id: row.id })
+        .execute();
+
+      return row;
+    });
+
+    return updated;
   });
 
   app.patch("/warehouses/:id/default", async (req, reply) => {

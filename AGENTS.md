@@ -38,12 +38,13 @@ pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /
 riwayat transaksi + cari nota (GET /sales), UI kasir (Top 10 terlaris, expand satuan, sticky total/bayar,
 salin & cetak struk), penyempurnaan UI riwayat + piutang + stok, pembelian supplier (POST /purchases +
 stok masuk + harga pokok terakhir, /suppliers, /payables, cicilan hutang, void pembelian),
-multi-warehouse (GET/POST /warehouses, PATCH /warehouses/:id/default, POST /stock/transfers,
-filter gudang di GET /stock & penyesuaian stok, UI filter gudang, transfer antar-gudang, tab Master Gudang,
-sinkronisasi klik baris ke kedua form, konversi satuan di tabel stok, toggle +/- penyesuaian, cek sisa stok gudang asal,
+multi-warehouse (GET/POST /warehouses, PATCH /warehouses/:id, PATCH /warehouses/:id/default,
+POST /stock/transfers, filter gudang di GET /stock & penyesuaian stok, UI filter gudang,
+transfer antar-gudang, tab Master Gudang + edit/nonaktifkan gudang, sinkronisasi klik baris ke kedua form,
+konversi satuan di tabel stok, toggle +/- penyesuaian, cek sisa stok gudang asal,
 & pemilihan gudang di form penjualan/pembelian UI + backend),
 Dockerfile app, backup harian (cron 03:30, simpan 14 file), buat toko baru + owner via
 scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API).
-Belum: edit/nonaktifkan gudang, riwayat mutasi/kartu stok, PWA offline (Dexie).
+Belum: riwayat mutasi/kartu stok, PWA offline (Dexie).
 Logout mencabut refresh token (users.token_version, db/init/005); access token mati sendiri <= 15 menit.
 db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run).

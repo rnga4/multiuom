@@ -1818,6 +1818,9 @@ function MasterGudang() {
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [isDefault, setIsDefault] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editAddress, setEditAddress] = useState("");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1874,6 +1877,58 @@ function MasterGudang() {
     }
   }
 
+  function startEdit(w: Warehouse) {
+    setEditingId(w.id);
+    setEditName(w.name);
+    setEditAddress(w.address ?? "");
+    setError("");
+    setInfo("");
+  }
+
+  async function saveEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingId) return;
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const updated = await api<Warehouse>(`/warehouses/${encodeURIComponent(editingId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editName.trim(),
+          address: editAddress.trim() || null,
+        }),
+      });
+      setInfo(`Gudang ${updated.code} diperbarui.`);
+      setEditingId(null);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleActive(w: Warehouse) {
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const nextActive = !w.isActive;
+      const updated = await api<Warehouse>(`/warehouses/${encodeURIComponent(w.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: nextActive }),
+      });
+      setInfo(`Gudang ${updated.code} kini ${updated.isActive ? "aktif" : "nonaktif"}.`);
+      if (editingId === w.id && !nextActive) setEditingId(null);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="page">
       <section className="left">
@@ -1900,11 +1955,21 @@ function MasterGudang() {
                   {w.isDefault ? "Default" : w.isActive ? "Aktif" : "Nonaktif"}
                 </td>
                 <td>
-                  {!w.isDefault && w.isActive && (
-                    <button type="button" disabled={busy} onClick={() => setDefault(w.id)}>
-                      Jadikan Default
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button type="button" disabled={busy} onClick={() => startEdit(w)}>
+                      Edit
                     </button>
-                  )}
+                    {!w.isDefault && w.isActive && (
+                      <button type="button" disabled={busy} onClick={() => setDefault(w.id)}>
+                        Jadikan Default
+                      </button>
+                    )}
+                    {!w.isDefault && (
+                      <button type="button" disabled={busy} onClick={() => toggleActive(w)}>
+                        {w.isActive ? "Nonaktifkan" : "Aktifkan"}
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -1956,6 +2021,37 @@ function MasterGudang() {
             {busy ? "Menyimpan…" : "Simpan Gudang"}
           </button>
         </form>
+      
+        {editingId && (
+          <form className="form" onSubmit={saveEdit} style={{ marginTop: 18 }}>
+            <h4>Edit Gudang</h4>
+            <label>
+              Nama Gudang
+              <input
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                maxLength={100}
+                required
+              />
+            </label>
+            <label>
+              Alamat (opsional)
+              <input
+                value={editAddress}
+                onChange={(e) => setEditAddress(e.target.value)}
+                maxLength={250}
+              />
+            </label>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="pay" disabled={busy || editName.trim().length < 2}>
+                {busy ? "Menyimpan…" : "Simpan Perubahan"}
+              </button>
+              <button type="button" disabled={busy} onClick={() => setEditingId(null)}>
+                Batal
+              </button>
+            </div>
+          </form>
+        )}
       </section>
     </div>
   );
