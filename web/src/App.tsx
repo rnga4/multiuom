@@ -3,6 +3,7 @@ import { cartTotal, lineTotal, pickPrice } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
 import { Piutang, Riwayat, Stok } from "./pages";
+import { Pembelian } from "./purchases";
 
 interface CartLine {
   unit: ProductUnit;
@@ -63,7 +64,7 @@ export default function App() {
   );
 }
 
-type Tab = "kasir" | "riwayat" | "piutang" | "stok";
+type Tab = "kasir" | "riwayat" | "piutang" | "stok" | "pembelian";
 
 function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const tabs: [Tab, string][] =
@@ -79,6 +80,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             ["kasir", "Kasir"],
             ["riwayat", "Riwayat"],
             ["piutang", "Piutang"],
+            ["pembelian", "Pembelian"],
             ["stok", "Stok"],
           ];
   const [tab, setTab] = useState<Tab>(tabs[0]![0]);
@@ -102,6 +104,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
       {tab === "kasir" && <Kasir />}
       {tab === "riwayat" && <Riwayat me={me} />}
       {tab === "piutang" && <Piutang />}
+      {tab === "pembelian" && <Pembelian />}
       {tab === "stok" && <Stok me={me} />}
     </div>
   );

@@ -34,7 +34,8 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 ## Status
 Selesai: schema + hardening, login, produk, shared, penjualan + void, stok masuk/penyesuaian,
 pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /products/:id/prices),
-riwayat transaksi + cari nota (GET /sales), UI kasir (web/: kasir, riwayat+void+cetak, piutang+cicilan, stok),
-Dockerfile app, backup harian (scripts/backup.sh, cron 03:30, simpan 14 file di backups/)
-Belum: pembelian supplier + hutang, logout/revoke token, PWA offline (Dexie), qty < 1 tanpa harga dasar
+riwayat transaksi + cari nota (GET /sales), UI kasir (web/: kasir, riwayat+void+cetak, piutang+cicilan,
+pembelian+hutang, stok), pembelian supplier (POST /purchases + stok masuk + harga pokok terakhir,
+/suppliers, /payables, cicilan hutang), Dockerfile app, backup harian (cron 03:30, simpan 14 file)
+Belum: void/batal pembelian, logout/revoke token, PWA offline (Dexie), qty < 1 tanpa harga dasar
 db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run)

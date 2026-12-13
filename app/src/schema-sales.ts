@@ -70,4 +70,46 @@ export interface SalesTables {
     entity_id: string;
     new_data: ColumnType<unknown, string | null | undefined, string | null>;
   };
+  suppliers: {
+    id: Id;
+    tenant_id: string;
+    name: string;
+    phone: string | null;
+    address: string | null;
+    is_active: Generated<boolean>;
+  };
+  purchases: {
+    id: Id;
+    tenant_id: string;
+    po_no: string;
+    supplier_id: string;
+    warehouse_id: string;
+    status: Generated<"draft" | "ordered" | "received" | "cancelled">;
+    order_date: ColumnType<Date, string | undefined, string>;
+    received_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+    due_date: ColumnType<Date | null, string | null | undefined, string | null>;
+    total: Numeric;
+    note: string | null;
+    created_by: string | null;
+  };
+  purchase_items: {
+    id: Id;
+    tenant_id: string;
+    purchase_id: string;
+    product_id: string;
+    product_unit_id: string;
+    qty: Numeric;
+    qty_base: Numeric;
+    unit_cost: Numeric;
+    line_total: Numeric;
+  };
+  purchase_payments: {
+    id: Id;
+    tenant_id: string;
+    purchase_id: string;
+    amount: Numeric;
+    method: "cash" | "transfer" | "qris" | "other";
+    paid_at: ColumnType<Date, Date | undefined, Date>;
+    note: string | null;
+  };
 }

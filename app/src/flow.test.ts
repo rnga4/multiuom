@@ -5,9 +5,11 @@ import Fastify from "fastify";
 import { db, tenantIdBySlug, withTenant } from "./db.js";
 import { customerRoutes } from "./customers.js";
 import { productRoutes } from "./products.js";
+import { purchaseRoutes } from "./purchases.js";
 import { salesRoutes } from "./sales.js";
 
-// Integrasi ke DB dev (bukan DB terpisah): transaksi selalu di-void di akhir, stok kembali.
+// Integrasi ke DB dev (bukan DB terpisah). Penjualan selalu di-void di akhir, stok kembali.
+// Pembelian belum bisa void, jadi test pembelian memakai produk TEST-PO agar data demo tetap bersih.
 // Butuh tenant "demo" dari db/seed/dev.sql dan satu user owner.
 after(() => db.destroy());
 
@@ -17,6 +19,7 @@ async function harness(t: TestContext, role: "owner" | "cashier" = "owner") {
   await app.register(salesRoutes);
   await app.register(productRoutes);
   await app.register(customerRoutes);
+  await app.register(purchaseRoutes);
   t.after(() => app.close());
 
   const tid = await tenantIdBySlug("demo");
@@ -44,9 +47,9 @@ async function harness(t: TestContext, role: "owner" | "cashier" = "owner") {
       assert.ok(unit && ecer, "harga ECER min 1 tidak ada");
       return { product: p, unit, price: ecer.price as string };
     },
-    async stock() {
+    async stock(sku = "SMN-001") {
       const rows = (await call("GET", "/stock")).json();
-      return Number(rows.find((r: { sku: string }) => r.sku === "SMN-001").qtyBase);
+      return Number(rows.find((r: { sku: string }) => r.sku === sku)?.qtyBase ?? 0);
     },
   };
 }
@@ -155,4 +158,71 @@ test("kasir tidak bisa memilih tingkat harga sendiri", async (t) => {
   assert.equal(forbidden.statusCode, 403, "kasir tidak boleh void");
   await asOwner("POST", `/sales/${created.id}/void`);
   assert.equal(await stock(), before);
+});
+
+test("pembelian: stok masuk, harga pokok, hutang, cicilan", async (t) => {
+  const { call, stock } = await harness(t);
+
+  const find = async () =>
+    (await call("GET", "/products?q=TEST-PO")).json().find((p: { sku: string }) => p.sku === "TEST-PO");
+  let product = await find();
+  if (!product) {
+    const made = await call("POST", "/products", {
+      sku: "TEST-PO",
+      name: "TEST-PO barang",
+      baseUnit: "kg",
+      units: [{ unit: "kg", conversion: 1, isDefaultSale: true, prices: [{ tier: "ECER", minQty: 1, price: 1500 }] }],
+    });
+    assert.equal(made.statusCode, 201, made.body);
+    product = await find();
+  }
+  const unit = product.units.find((u: { unit: string }) => u.unit === "kg");
+  assert.ok(unit, "satuan kg tidak ada");
+
+  const suppliers = (await call("GET", "/suppliers?q=TEST-supplier")).json();
+  const supplier =
+    suppliers[0] ?? (await call("POST", "/suppliers", { name: "TEST-supplier" })).json();
+
+  const before = await stock("TEST-PO");
+  const body = {
+    id: crypto.randomUUID(),
+    supplierId: supplier.id,
+    items: [{ productUnitId: unit.id, qty: 2, unitCost: 1000 }],
+    payment: { amount: 500, method: "cash" },
+  };
+
+  const created = await call("POST", "/purchases", body);
+  assert.equal(created.statusCode, 201, created.body);
+  const po = created.json();
+  assert.equal(po.total, "2000.00");
+  assert.equal(po.outstanding, "1500.00");
+  assert.equal(await stock("TEST-PO"), before + 2, "stok harus naik 2 kg");
+
+  const retry = await call("POST", "/purchases", body);
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.json().poNo, po.poNo, "retry tidak boleh membuat pembelian baru");
+  assert.equal(await stock("TEST-PO"), before + 2, "retry tidak boleh menambah stok lagi");
+
+  const after = (await call("GET", "/products?q=TEST-PO")).json().find((p: { sku: string }) => p.sku === "TEST-PO");
+  assert.equal(Number(after.costPrice), 1000, "harga pokok = harga beli terakhir per satuan dasar");
+
+  const payables = (await call("GET", "/payables")).json();
+  assert.equal(payables.find((r: { purchaseId: string }) => r.purchaseId === po.id)?.outstanding, "1500.00");
+
+  const tooMuch = await call("POST", `/purchases/${po.id}/payments`, { id: crypto.randomUUID(), amount: 9999, method: "cash" });
+  assert.equal(tooMuch.statusCode, 400);
+
+  const paid = await call("POST", `/purchases/${po.id}/payments`, { id: crypto.randomUUID(), amount: 1500, method: "transfer" });
+  assert.equal(paid.statusCode, 201, paid.body);
+  assert.equal(paid.json().outstanding, "0.00");
+  const payables2 = (await call("GET", "/payables")).json();
+  assert.equal(
+    payables2.find((r: { purchaseId: string }) => r.purchaseId === po.id),
+    undefined,
+    "hutang lunas harus hilang dari daftar",
+  );
+
+  const detail = (await call("GET", `/purchases/${po.id}`)).json();
+  assert.equal(detail.items[0].unit, "kg");
+  assert.equal(detail.payments.length, 2);
 });

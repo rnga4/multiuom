@@ -16,6 +16,7 @@ export interface Product {
   sku: string;
   name: string;
   baseUnit: string;
+  costPrice?: string;
   units: ProductUnit[];
 }
 export interface Customer {
@@ -66,6 +67,23 @@ export interface StockRow {
   name: string;
   qtyBase: string;
   unit: string;
+}
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string | null;
+  address: string | null;
+}
+export interface PurchaseRow {
+  id: string;
+  poNo: string;
+  orderDate: string;
+  dueDate: string | null;
+  total: string;
+  paid: string;
+  outstanding: string;
+  supplier: string;
+  note: string | null;
 }
 
 export const rupiah = (v: string | number) =>

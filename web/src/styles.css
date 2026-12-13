@@ -425,3 +425,20 @@ main.single {
     display: none;
   }
 }
+
+/* baris item pembelian */
+.poline {
+  display: grid;
+  grid-template-columns: 1fr 110px 110px 28px;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid #eef1f4;
+}
+.poline button {
+  border: 0;
+  background: transparent;
+  color: #a32020;
+  font-size: 1.1rem;
+  line-height: 1;
+}
