@@ -27,6 +27,7 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 - Harga, konversi, total dihitung server dari DB; pakai package shared (qty < 1 pakai harga min_qty 1)
 - Uang/qty: string desimal atau bigint, bukan float
 - Transaksi tidak dihapus: void + void_reversal; stock_movements append-only
+- Stok dibaca dari stock_balances; trigger memproyeksikan setiap insert ledger secara atomik. Jangan tulis saldo langsung.
 - db/init hanya jalan saat volume kosong. Perubahan schema = file baru bernomor,
   apply manual ke DB berjalan. Jangan `docker compose down -v` tanpa izin
 - Jangan baca keluar atau commit .env
@@ -43,6 +44,7 @@ POST /stock/transfers, filter gudang di GET /stock & penyesuaian stok, UI filter
 transfer antar-gudang, tab Master Gudang + edit/nonaktifkan gudang, sinkronisasi klik baris ke kedua form,
 konversi satuan di tabel stok, toggle +/- penyesuaian, cek sisa stok gudang asal,
 pemilihan gudang di form penjualan/pembelian UI + backend, & riwayat mutasi / kartu stok GET /stock/movements + UI),
+proyeksi saldo stok `stock_balances` dari ledger append-only + query saldo teroptimasi, indeks trigram pencarian,
 dashboard owner (GET /dashboard/summary + tab Dashboard owner),
 Dockerfile app, backup harian (cron 03:30, simpan 14 file), buat toko baru + owner via
 scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API).

@@ -125,14 +125,26 @@ export async function salesRoutes(app: FastifyInstance) {
 
       // kunci produk (urut id, anti deadlock) lalu cek stok
       const stocked = [...new Set(lines.filter((l) => l.unit.track_stock).map((l) => l.unit.product_id))].sort();
-      for (const productId of stocked) {
-        await trx.selectFrom("products").select("id").where("id", "=", productId).forNoKeyUpdate().execute();
-        const needed = lines.filter((l) => l.unit.product_id === productId);
-        const sum = sql`${sql.join(needed.map((l) => sql`${l.qtyBase}::numeric`), sql` + `)}`;
-        const { rows } = await sql<{ ok: boolean }>`
-          select coalesce(sum(quantity_base), 0) >= ${sum} as ok from stock_movements
-          where product_id = ${productId} and warehouse_id = ${warehouse.id}`.execute(trx);
-        if (!rows[0]?.ok) fail(409, `stok ${needed[0]?.unit.name} tidak cukup`);
+      if (stocked.length > 0) {
+        await trx.selectFrom("products").select("id").where("id", "in", stocked).orderBy("id").forNoKeyUpdate().execute();
+        const neededRows = stocked.map((productId) => {
+          const needed = lines.filter((line) => line.unit.product_id === productId);
+          const totalNeeded = sql`${sql.join(needed.map((line) => sql`${line.qtyBase}::numeric`), sql` + `)}`;
+          return sql`(${productId}::uuid, ${totalNeeded})`;
+        });
+        const { rows: stockChecks } = await sql<{ productId: string; ok: boolean }>`
+          with needed(product_id, qty) as (values ${sql.join(neededRows, sql`,`)})
+          select needed.product_id::text as "productId",
+                 coalesce(balance.qty_base, 0) >= needed.qty as ok
+          from needed
+          left join stock_balances balance
+            on balance.product_id = needed.product_id and balance.warehouse_id = ${warehouse.id}
+        `.execute(trx);
+        const insufficient = stockChecks.find((check) => !check.ok);
+        if (insufficient) {
+          const product = lines.find((line) => line.unit.product_id === insufficient.productId);
+          fail(409, `stok ${product?.unit.name ?? "produk"} tidak cukup`);
+        }
       }
 
       const total = cents(totals.total);
@@ -353,36 +365,112 @@ export async function salesRoutes(app: FastifyInstance) {
   });
 
   app.get("/stock", async (req, reply) => {
-    const q = (req.query as { warehouseId?: string } | undefined)?.warehouseId;
-    if (q) {
-      const okUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q);
-      if (!okUuid) return reply.code(400).send({ error: "warehouseId tidak valid" });
+    const parsedQuery = z.object({
+      warehouseId: z.string().uuid().optional(),
+      productIds: z.string().optional(),
+      q: z.string().trim().max(100).default(""),
+      status: z.enum(["all", "low", "out"]).default("all"),
+      limit: z.coerce.number().int().min(1).max(200).default(100),
+      offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+    }).safeParse(req.query);
+    if (!parsedQuery.success) return reply.code(400).send({ error: "filter stok tidak valid" });
+    const query = parsedQuery.data;
+    let productIds: string[] | undefined;
+    if (query.productIds !== undefined) {
+      const requested = query.productIds.split(",");
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (requested.length === 0 || requested.length > 200 || requested.some((id) => !uuid.test(id))) {
+        return reply.code(400).send({ error: "productIds tidak valid (maksimal 200 produk)" });
+      }
+      productIds = [...new Set(requested)];
     }
+    const warehouseFilter = query.warehouseId ? sql`and m.warehouse_id = ${query.warehouseId}::uuid` : sql``;
+    const productFilter = productIds ? sql`and p.id = any(${productIds}::uuid[])` : sql``;
+    const locationWarehouseFilter = query.warehouseId ? sql`and locations.warehouse_id = ${query.warehouseId}::uuid` : sql``;
+    const escapedQuery = query.q.replace(/[\\%_]/g, "\\$&");
+    const searchFilter = escapedQuery
+      ? sql`and (
+          p.sku ilike ${`%${escapedQuery}%`} or p.name ilike ${`%${escapedQuery}%`}
+          or exists (
+            select 1 from product_warehouse_locations locations
+            join warehouses location_warehouses on location_warehouses.id = locations.warehouse_id
+            where locations.product_id = p.id ${locationWarehouseFilter}
+              and concat_ws(' ', location_warehouses.code, location_warehouses.name, locations.location) ilike ${`%${escapedQuery}%`}
+          )
+        )`
+      : sql``;
+    const statusFilter = query.status === "out"
+      ? sql`where qty_base <= 0`
+      : query.status === "low" && !query.warehouseId
+        ? sql`where min_stock > 0 and qty_base > 0 and qty_base <= min_stock`
+        : sql``;
     return withTenant(req.user.tid, async (trx) => {
-      const { rows } = q
-        ? await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string; minStock: string; bigUnits: { unit: string; conversion: string }[] }>`
-            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit,
-              p.min_stock::text as "minStock",
-              coalesce((select json_agg(json_build_object('unit', bu.code, 'conversion', pu.conversion::text) order by pu.conversion desc)
-                        from product_units pu join units bu on bu.id = pu.unit_id
-                        where pu.product_id = p.id and pu.conversion > 1), '[]'::json) as "bigUnits"
-            from products p
-            join units u on u.id = p.base_unit_id
-            left join stock_movements m on m.product_id = p.id and m.warehouse_id = ${q}::uuid
-            where p.is_active and p.track_stock
-            group by p.id, u.code order by p.name`.execute(trx)
-        : await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string; minStock: string; bigUnits: { unit: string; conversion: string }[] }>`
-            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit,
-              p.min_stock::text as "minStock",
-              coalesce((select json_agg(json_build_object('unit', bu.code, 'conversion', pu.conversion::text) order by pu.conversion desc)
-                        from product_units pu join units bu on bu.id = pu.unit_id
-                        where pu.product_id = p.id and pu.conversion > 1), '[]'::json) as "bigUnits"
-            from products p
-            join units u on u.id = p.base_unit_id
-            left join stock_movements m on m.product_id = p.id
-            where p.is_active and p.track_stock
-            group by p.id, u.code order by p.name`.execute(trx);
-      return rows;
+      const { rows } = await sql<{
+        total: string;
+        lowCount: string;
+        outCount: string;
+        items: { productId: string; sku: string; name: string; qtyBase: string; unit: string; minStock: string; bigUnits: { unit: string; conversion: string }[] }[];
+      }>`
+        with stock_rows as (
+          select
+            p.id as product_id,
+            p.sku,
+            p.name,
+            coalesce(sum(m.qty_base), 0) as qty_base,
+            u.code as unit,
+            p.min_stock as min_stock,
+            coalesce((
+              select json_agg(json_build_object('unit', bu.code, 'conversion', pu.conversion::text) order by pu.conversion desc)
+              from product_units pu join units bu on bu.id = pu.unit_id
+              where pu.product_id = p.id and pu.conversion > 1
+            ), '[]'::json) as big_units
+          from products p
+          join units u on u.id = p.base_unit_id
+          left join stock_balances m on m.product_id = p.id ${warehouseFilter}
+          where p.is_active and p.track_stock ${productFilter} ${searchFilter}
+          group by p.id, u.code
+        ),
+        summary as (
+          select
+            count(*)::text as total,
+            count(*) filter (where qty_base > 0 and min_stock > 0 and qty_base <= min_stock)::text as low_count,
+            count(*) filter (where qty_base <= 0)::text as out_count
+          from stock_rows
+        ),
+        page as (
+          select * from stock_rows
+          ${statusFilter}
+          order by name, product_id
+          limit ${query.limit} offset ${query.offset}
+        )
+        select
+          summary.total,
+          summary.low_count as "lowCount",
+          summary.out_count as "outCount",
+          coalesce((
+            select json_agg(json_build_object(
+              'productId', page.product_id,
+              'sku', page.sku,
+              'name', page.name,
+              'qtyBase', page.qty_base::text,
+              'unit', page.unit,
+              'minStock', page.min_stock::text,
+              'bigUnits', page.big_units
+            ) order by page.name, page.product_id)
+            from page
+          ), '[]'::json) as items
+        from summary
+      `.execute(trx);
+      const result = rows[0];
+      return {
+        items: result?.items ?? [],
+        total: Number(result?.total ?? 0),
+        counts: {
+          all: Number(result?.total ?? 0),
+          low: query.warehouseId ? 0 : Number(result?.lowCount ?? 0),
+          out: Number(result?.outCount ?? 0),
+        },
+      };
     });
   });
 }

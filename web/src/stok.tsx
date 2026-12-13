@@ -3,7 +3,7 @@ import { api } from "./api";
 import { downloadCsv } from "./csv";
 import { notifyError, notifySuccess } from "./feedback";
 import { clearSessionDraft, readSessionDraft, saveSessionDraft, sessionDraftKey } from "./session-draft";
-import type { Me, Product, StockLocation, StockRow } from "./lib";
+import type { Me, Product, StockListResponse, StockLocation, StockRow } from "./lib";
 
 type Warehouse = { id: string; code: string; name: string; address: string | null; isDefault: boolean; isActive: boolean };
 
@@ -48,6 +48,7 @@ const REF_LABELS: Record<string, string> = {
 };
 
 type Status = "out" | "low" | "ok";
+const STOCK_PAGE_SIZE = 100;
 const STATUS_LABEL: Record<Status, string> = { out: "Habis", low: "Menipis", ok: "Aman" };
 
 /** batas minimum berlaku untuk total semua gudang, jadi "menipis" hanya dinilai di tampilan semua gudang */
@@ -69,20 +70,21 @@ function bigText(row: StockRow): string | null {
 const baseUnitOf = (p: Product) => p.units.find((u) => u.unit === p.baseUnit) ?? p.units[0];
 
 /** stok per produk di satu gudang (null = belum dimuat / semua gudang) */
-function useStockMap(whId: string) {
+function useStockMap(whId: string, productId: string) {
   const [map, setMap] = useState<Record<string, number> | null>(null);
   useEffect(() => {
-    if (!whId) {
+    if (!whId || !productId) {
       setMap(null);
       return;
     }
     let live = true;
     setMap(null);
-    api<StockRow[]>(`/stock?warehouseId=${encodeURIComponent(whId)}`)
-      .then((rows) => {
+    const params = new URLSearchParams({ warehouseId: whId, productIds: productId });
+    api<StockListResponse>(`/stock?${params.toString()}`)
+      .then(({ items }) => {
         if (!live) return;
         const m: Record<string, number> = {};
-        for (const r of rows) m[r.productId] = Number(r.qtyBase);
+        for (const r of items) m[r.productId] = Number(r.qtyBase);
         setMap(m);
       })
       .catch(() => {
@@ -91,7 +93,7 @@ function useStockMap(whId: string) {
     return () => {
       live = false;
     };
-  }, [whId]);
+  }, [whId, productId]);
   return map;
 }
 
@@ -331,7 +333,7 @@ function AdjustModal({
   const [whId, setWhId] = useState(draft.whId || defaultWhId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const stockMap = useStockMap(whId);
+  const stockMap = useStockMap(whId, product?.id ?? "");
 
   useEffect(() => {
     if (!whId && defaultWhId) setWhId(defaultWhId);
@@ -516,7 +518,7 @@ function TransferModal({
   const [note, setNote] = useState(draft.note);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const fromMap = useStockMap(fromId);
+  const fromMap = useStockMap(fromId, product?.id ?? "");
 
   useEffect(() => {
     if (!fromId && defaultFromId) setFromId(defaultFromId);
@@ -675,10 +677,14 @@ type OpnameResult = {
   results: { productId: string; sku: string; name: string; unit: string; systemBase: string; countedBase: string; diffBase: string }[];
 };
 
-async function fetchSystemStock(whId: string): Promise<Record<string, string>> {
-  const rows = await api<StockRow[]>(`/stock?warehouseId=${encodeURIComponent(whId)}`);
+async function fetchSystemStock(whId: string, productIds: string[]): Promise<Record<string, string>> {
   const m: Record<string, string> = {};
-  for (const r of rows) m[r.productId] = r.qtyBase;
+  const uniqueIds = [...new Set(productIds)];
+  for (let index = 0; index < uniqueIds.length; index += 200) {
+    const params = new URLSearchParams({ warehouseId: whId, productIds: uniqueIds.slice(index, index + 200).join(",") });
+    const { items } = await api<StockListResponse>(`/stock?${params.toString()}`);
+    for (const row of items) m[row.productId] = row.qtyBase;
+  }
   return m;
 }
 
@@ -691,7 +697,7 @@ function OpnamePanel({ userId, warehouses, defaultWhId, onSaved }: { userId: str
   const [draft] = useState(() => readSessionDraft<OpnameDraft>(draftKey, { whId: defaultWhId, lines: [], note: "" }));
   const [whId, setWhId] = useState(draft.whId || defaultWhId);
   const [lines, setLines] = useState<OpnameLine[]>(draft.lines);
-  const [sys, setSys] = useState<Record<string, string> | null>(null);
+  const [, setSys] = useState<Record<string, string> | null>(null);
   const [note, setNote] = useState(draft.note);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -699,6 +705,8 @@ function OpnamePanel({ userId, warehouses, defaultWhId, onSaved }: { userId: str
   const [hint, setHint] = useState("");
   const [result, setResult] = useState<OpnameResult | null>(null);
   const [focusId, setFocusId] = useState("");
+  const selectedWarehouseId = useRef(whId);
+  selectedWarehouseId.current = whId;
 
   useEffect(() => {
     if (lines.length === 0 && !note.trim()) clearSessionDraft(draftKey);
@@ -710,10 +718,14 @@ function OpnamePanel({ userId, warehouses, defaultWhId, onSaved }: { userId: str
   }, [whId, defaultWhId]);
 
   useEffect(() => {
-    if (!whId) return;
+    const productIds = lines.map((line) => line.product.id);
+    if (!whId || productIds.length === 0) {
+      setSys({});
+      return;
+    }
     let live = true;
     setSys(null);
-    fetchSystemStock(whId)
+    fetchSystemStock(whId, productIds)
       .then((m) => {
         if (live) {
           setSys(m);
@@ -750,7 +762,7 @@ function OpnamePanel({ userId, warehouses, defaultWhId, onSaved }: { userId: str
   const invalid = rows.filter((r) => r.filled && !r.valid).length;
   const changedCount = ready.filter((r) => r.changed).length;
 
-  function add(p: Product | null) {
+  async function add(p: Product | null) {
     if (!p) return;
     setResult(null);
     setError("");
@@ -759,14 +771,28 @@ function OpnamePanel({ userId, warehouses, defaultWhId, onSaved }: { userId: str
       setFocusId(p.id);
       return;
     }
-    if (!sys) {
-      setHint("Stok sistem masih dimuat, coba lagi sebentar.");
+    if (!whId) {
+      setHint("Pilih gudang sebelum menambahkan barang.");
       return;
     }
-    setHint("");
-    setLines((ls) => [{ product: p, unitId: baseUnitOf(p)?.id ?? "", qty: "", system: sys[p.id] ?? "0" }, ...ls]);
-    setFocusId(p.id);
-    notifySuccess("Produk ditambahkan ke daftar opname", p.name);
+    setHint("Memuat stok sistem barang…");
+    try {
+      const current = await fetchSystemStock(whId, [p.id]);
+      if (selectedWarehouseId.current !== whId) {
+        setHint("Gudang berubah. Pilih barang lagi untuk menambahkan ke opname.");
+        return;
+      }
+      const system = current[p.id] ?? "0";
+      setSys((previous) => ({ ...(previous ?? {}), ...current }));
+      setHint("");
+      setLines((existing) => [{ product: p, unitId: baseUnitOf(p)?.id ?? "", qty: "", system }, ...existing]);
+      setFocusId(p.id);
+      notifySuccess("Produk ditambahkan ke daftar opname", p.name);
+    } catch (err) {
+      setHint("");
+      setError((err as Error).message);
+      notifyError("Gagal memuat stok barang", err);
+    }
   }
 
   const patch = (id: string, v: Partial<OpnameLine>) => setLines((ls) => ls.map((l) => (l.product.id === id ? { ...l, ...v } : l)));
@@ -774,7 +800,7 @@ function OpnamePanel({ userId, warehouses, defaultWhId, onSaved }: { userId: str
   async function refresh(showToast = false) {
     if (!whId) return;
     try {
-      const m = await fetchSystemStock(whId);
+      const m = await fetchSystemStock(whId, lines.map((line) => line.product.id));
       setSys(m);
       setLines((ls) => ls.map((l) => ({ ...l, system: m[l.product.id] ?? "0" })));
       if (showToast) notifySuccess("Stok sistem diperbarui");
@@ -1023,7 +1049,11 @@ function StokPage({ userId }: { userId: string }) {
   const [locations, setLocations] = useState<StockLocation[]>([]);
   const [whId, setWhId] = useState(draft.whId);
   const [rows, setRows] = useState<StockRow[]>([]);
+  const [totalRows, setTotalRows] = useState(0);
+  const [stockCounts, setStockCounts] = useState({ all: 0, low: 0, out: 0 });
   const [loading, setLoading] = useState(true);
+  const [loadingMoreStock, setLoadingMoreStock] = useState(false);
+  const [exportingStock, setExportingStock] = useState(false);
   const [q, setQ] = useState(draft.q);
   const [status, setStatus] = useState<"all" | "low" | "out">(draft.status);
   const [shown, setShown] = useState(draft.shown);
@@ -1033,6 +1063,7 @@ function StokPage({ userId }: { userId: string }) {
   const [, setInfo] = useState("");
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const stockRequestId = useRef(0);
 
   const [movements, setMovements] = useState<Movement[]>([]);
   const [movLoading, setMovLoading] = useState(false);
@@ -1052,6 +1083,25 @@ function StokPage({ userId }: { userId: string }) {
   const defaultWh = activeWh.find((w) => w.isDefault) ?? activeWh[0];
   const perWh = whId !== "";
 
+  async function fetchLocationsFor(productIds: string[]): Promise<StockLocation[]> {
+    const ids = [...new Set(productIds)];
+    if (ids.length === 0) return [];
+    const params = new URLSearchParams({ productIds: ids.join(",") });
+    return api<StockLocation[]>(`/stock/locations?${params.toString()}`);
+  }
+
+  function mergeLocations(previous: StockLocation[], incoming: StockLocation[]): StockLocation[] {
+    const incomingKeys = new Set(incoming.map((location) => `${location.productId}:${location.warehouseId}`));
+    return [...previous.filter((location) => !incomingKeys.has(`${location.productId}:${location.warehouseId}`)), ...incoming];
+  }
+
+  function stockParams(offset: number, limit = STOCK_PAGE_SIZE): URLSearchParams {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset), status });
+    if (whId) params.set("warehouseId", whId);
+    if (q.trim()) params.set("q", q.trim());
+    return params;
+  }
+
   useEffect(() => {
     api<Warehouse[]>("/warehouses")
       .then(setWarehouses)
@@ -1059,28 +1109,40 @@ function StokPage({ userId }: { userId: string }) {
   }, []);
 
   useEffect(() => {
-    api<StockLocation[]>("/stock/locations")
-      .then(setLocations)
-      .catch((err) => setError((err as Error).message));
-  }, []);
-
-  useEffect(() => {
     let live = true;
+    const requestId = ++stockRequestId.current;
     setLoading(true);
-    api<StockRow[]>(whId ? `/stock?warehouseId=${encodeURIComponent(whId)}` : "/stock")
-      .then((r) => {
-        if (live) setRows(r);
+    setLoadingMoreStock(false);
+    setRows([]);
+    setTotalRows(0);
+    setStockCounts({ all: 0, low: 0, out: 0 });
+    setShown(0);
+    setError("");
+    const params = stockParams(0);
+    const timer = setTimeout(() => {
+      api<StockListResponse>(`/stock?${params.toString()}`)
+      .then(async (result) => {
+        if (!live || requestId !== stockRequestId.current) return;
+        setRows(result.items);
+        setTotalRows(result.total);
+        setStockCounts(result.counts);
+        setShown(result.items.length);
+        const pageLocations = await fetchLocationsFor(result.items.map((row) => row.productId));
+        if (live && requestId === stockRequestId.current) setLocations((previous) => mergeLocations(previous, pageLocations));
       })
       .catch((err) => {
-        if (live) setError((err as Error).message);
+        if (live && requestId === stockRequestId.current) setError((err as Error).message);
       })
       .finally(() => {
-        if (live) setLoading(false);
+        if (live && requestId === stockRequestId.current) setLoading(false);
       });
+    }, q.trim() ? 180 : 0);
     return () => {
       live = false;
+      clearTimeout(timer);
+      if (requestId === stockRequestId.current) stockRequestId.current++;
     };
-  }, [whId, reloadKey]);
+  }, [whId, q, status, reloadKey]);
 
   useEffect(() => {
     if (view !== "kartu") return;
@@ -1105,50 +1167,77 @@ function StokPage({ userId }: { userId: string }) {
     };
   }, [view, movProduct, movWh, movType, movLimit, reloadKey]);
 
-  const counts = useMemo(() => {
-    let low = 0;
-    let out = 0;
-    for (const r of rows) {
-      const s = statusOf(r, perWh);
-      if (s === "out") out++;
-      else if (s === "low") low++;
-    }
-    return { all: rows.length, low, out };
-  }, [rows, perWh]);
+  const counts = stockCounts;
 
-  function locationLabel(productId: string): string {
-    const productLocations = locations.filter((location) => location.productId === productId);
+  function locationLabel(productId: string, source = locations): string {
+    const productLocations = source.filter((location) => location.productId === productId);
     if (whId) return productLocations.find((location) => location.warehouseId === whId)?.location ?? "Lokasi belum diatur";
     if (!productLocations.length) return "Lokasi belum diatur";
     const first = productLocations[0]!;
     return `${first.warehouseCode} · ${first.location}${productLocations.length > 1 ? ` +${productLocations.length - 1} gudang` : ""}`;
   }
 
-  const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return rows.filter((r) => {
-      const locationMatch = locations.some((location) => location.productId === r.productId && (!whId || location.warehouseId === whId) && `${location.warehouseCode} ${location.location}`.toLowerCase().includes(needle));
-      if (needle && !r.sku.toLowerCase().includes(needle) && !r.name.toLowerCase().includes(needle) && !locationMatch) return false;
-      if (status === "all") return true;
-      return statusOf(r, perWh) === (status === "out" ? "out" : "low");
-    });
-  }, [rows, q, status, perWh, whId, locations]);
+  const filtered = rows;
 
-  function exportStockCsv() {
+  async function loadMoreStock() {
+    if (loadingMoreStock || loading || rows.length >= totalRows) return;
+    const requestId = stockRequestId.current;
+    setLoadingMoreStock(true);
+    setError("");
+    try {
+      const result = await api<StockListResponse>(`/stock?${stockParams(rows.length).toString()}`);
+      if (requestId !== stockRequestId.current) return;
+      setRows((previous) => [...previous, ...result.items]);
+      setTotalRows(result.total);
+      setStockCounts(result.counts);
+      setShown((previous) => previous + result.items.length);
+      const pageLocations = await fetchLocationsFor(result.items.map((row) => row.productId));
+      if (requestId === stockRequestId.current) setLocations((previous) => mergeLocations(previous, pageLocations));
+    } catch (err) {
+      if (requestId === stockRequestId.current) {
+        setError((err as Error).message);
+        notifyError("Gagal memuat stok berikutnya", err);
+      }
+    } finally {
+      if (requestId === stockRequestId.current) setLoadingMoreStock(false);
+    }
+  }
+
+  async function exportStockCsv() {
     const selectedWarehouse = warehouses.find((warehouse) => warehouse.id === whId);
     const warehouseLabel = selectedWarehouse ? `${selectedWarehouse.code} — ${selectedWarehouse.name}` : "Semua gudang";
-    const stamp = localDateKey(new Date());
-    downloadCsv(`stok-${stamp}.csv`, ["SKU", "Nama Produk", "Gudang", "Lokasi", "Stok", "Satuan", "Stok Minimum", "Status"], filtered.map((row) => [
-      row.sku,
-      row.name,
-      warehouseLabel,
-      locationLabel(row.productId),
-      row.qtyBase,
-      row.unit,
-      row.minStock,
-      STATUS_LABEL[statusOf(row, perWh)],
-    ]));
-    notifySuccess("CSV stok berhasil diekspor", `${filtered.length} produk`);
+    setExportingStock(true);
+    setError("");
+    try {
+      const allRows: StockRow[] = [];
+      let csvLocations = locations;
+      let offset = 0;
+      while (offset < totalRows) {
+        const result = await api<StockListResponse>(`/stock?${stockParams(offset, 200).toString()}`);
+        if (result.items.length === 0) break;
+        allRows.push(...result.items);
+        const pageLocations = await fetchLocationsFor(result.items.map((row) => row.productId));
+        csvLocations = mergeLocations(csvLocations, pageLocations);
+        offset += result.items.length;
+      }
+      const stamp = localDateKey(new Date());
+      downloadCsv(`stok-${stamp}.csv`, ["SKU", "Nama Produk", "Gudang", "Lokasi", "Stok", "Satuan", "Stok Minimum", "Status"], allRows.map((row) => [
+        row.sku,
+        row.name,
+        warehouseLabel,
+        locationLabel(row.productId, csvLocations),
+        row.qtyBase,
+        row.unit,
+        row.minStock,
+        STATUS_LABEL[statusOf(row, perWh)],
+      ]));
+      notifySuccess("CSV stok berhasil diekspor", `${allRows.length} produk`);
+    } catch (err) {
+      setError((err as Error).message);
+      notifyError("Gagal mengekspor stok", err);
+    } finally {
+      setExportingStock(false);
+    }
   }
 
   async function exportMovementsCsv() {
@@ -1286,7 +1375,7 @@ function StokPage({ userId }: { userId: string }) {
           <>
             <div className="stk-toolbar">
               {warehouses.length > 1 && (
-                <select value={whId} onChange={(e) => setWhId(e.target.value)} aria-label="Filter gudang">
+                <select value={whId} onChange={(e) => { setWhId(e.target.value); if (e.target.value) setStatus("all"); }} aria-label="Filter gudang">
                   <option value="">Semua Gudang</option>
                   {warehouses.map((w) => (
                     <option key={w.id} value={w.id}>
@@ -1300,7 +1389,6 @@ function StokPage({ userId }: { userId: string }) {
                 value={q}
                 onChange={(e) => {
                   setQ(e.target.value);
-                  setShown(100);
                 }}
                 placeholder="Cari SKU, nama, atau lokasi…"
                 aria-label="Filter produk"
@@ -1308,8 +1396,8 @@ function StokPage({ userId }: { userId: string }) {
               <button type="button" onClick={() => setReloadKey((k) => k + 1)} disabled={loading}>
                 {loading ? "Memuat…" : "Muat ulang"}
               </button>
-              <button type="button" onClick={exportStockCsv} disabled={loading || filtered.length === 0}>
-                Ekspor CSV
+              <button type="button" onClick={() => void exportStockCsv()} disabled={loading || exportingStock || totalRows === 0}>
+                {exportingStock ? "Mengekspor…" : "Ekspor CSV"}
               </button>
             </div>
 
@@ -1327,6 +1415,7 @@ function StokPage({ userId }: { userId: string }) {
               </button>
             </div>
 
+            <small className="muted">Menampilkan {filtered.length} dari {totalRows} produk</small>
             <div className="stk-list">
               <div className="stk-row stk-row-head" aria-hidden="true">
                 <span>Produk</span>
@@ -1334,7 +1423,7 @@ function StokPage({ userId }: { userId: string }) {
                 <span>Status</span>
                 <span />
               </div>
-              {filtered.slice(0, shown).map((row) => {
+              {filtered.map((row) => {
                 const st = statusOf(row, perWh);
                 const qn = Number(row.qtyBase);
                 const min = Number(row.minStock);
@@ -1381,12 +1470,12 @@ function StokPage({ userId }: { userId: string }) {
                 );
               })}
               {!loading && filtered.length === 0 && (
-                <p className="stk-empty">{rows.length === 0 ? "Belum ada produk yang memakai stok." : "Tidak ada produk yang cocok dengan filter."}</p>
+                <p className="stk-empty">{counts.all === 0 && !q.trim() && status === "all" && !perWh ? "Belum ada produk yang memakai stok." : "Tidak ada produk yang cocok dengan filter."}</p>
               )}
             </div>
-            {filtered.length > shown && (
-              <button type="button" onClick={() => setShown((n) => n + 100)}>
-                Tampilkan lebih banyak ({filtered.length - shown} lagi)
+            {filtered.length < totalRows && (
+              <button type="button" onClick={() => void loadMoreStock()} disabled={loadingMoreStock}>
+                {loadingMoreStock ? "Memuat…" : `Tampilkan lebih banyak (${totalRows - filtered.length} lagi)`}
               </button>
             )}
           </>
@@ -1518,6 +1607,7 @@ function StokPage({ userId }: { userId: string }) {
               ...(saved ? [saved] : []),
             ]);
             setLocationTarget(null);
+            setReloadKey((key) => key + 1);
           }}
         />
       )}

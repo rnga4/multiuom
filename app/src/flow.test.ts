@@ -52,8 +52,8 @@ async function harness(t: TestContext, role: "owner" | "cashier" = "owner") {
       return { product: p, unit, price: ecer.price as string };
     },
     async stock(sku = "SMN-001") {
-      const rows = (await call("GET", "/stock")).json();
-      return Number(rows.find((r: { sku: string }) => r.sku === sku)?.qtyBase ?? 0);
+      const response = (await call("GET", "/stock")).json() as { items: { sku: string; qtyBase: string }[] };
+      return Number(response.items.find((r) => r.sku === sku)?.qtyBase ?? 0);
     },
   };
 }

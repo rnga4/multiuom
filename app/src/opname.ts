@@ -93,10 +93,10 @@ export async function opnameRoutes(app: FastifyInstance) {
       await trx.selectFrom("products").select("id").where("id", "in", productIds).orderBy("id").forNoKeyUpdate().execute();
 
       const cur = await sql<{ productId: string; qty: string }>`
-        select product_id as "productId", coalesce(sum(quantity_base), 0)::text as qty
-        from stock_movements
+        select product_id as "productId", qty_base::text as qty
+        from stock_balances
         where warehouse_id = ${wh.id} and product_id = any(${productIds}::uuid[])
-        group by product_id`.execute(trx);
+        `.execute(trx);
       const systemOf = new Map(cur.rows.map((r) => [r.productId, scaled(r.qty)]));
 
       const refId = crypto.randomUUID();

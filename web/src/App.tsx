@@ -1,15 +1,18 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { cartTotal, lineTotal, pickPrice, toBaseQty } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
 import { getReceiptPaperWidth, printReceipt, saveReceiptPaperWidth, type ReceiptPaperWidth } from "./printing";
 import { ReceiptPrintBrand, ReceiptPrintFooter } from "./receipt-print";
 import { readSessionDraft, saveSessionDraft, sessionDraftKey } from "./session-draft";
 import { notifyError, notifySuccess, vibrateForAction } from "./feedback";
-import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
-import { Master, Piutang, Riwayat } from "./pages";
-import { Stok } from "./stok";
-import { Pembelian } from "./purchases";
-import { OwnerDashboard } from "./dashboard";
+import { rupiah, type Customer, type Me, type Product, type ProductUnit, type StockListResponse, type Tier } from "./lib";
+
+const Riwayat = lazy(() => import("./pages").then((module) => ({ default: module.Riwayat })));
+const Piutang = lazy(() => import("./pages").then((module) => ({ default: module.Piutang })));
+const Master = lazy(() => import("./pages").then((module) => ({ default: module.Master })));
+const Stok = lazy(() => import("./stok").then((module) => ({ default: module.Stok })));
+const Pembelian = lazy(() => import("./purchases").then((module) => ({ default: module.Pembelian })));
+const OwnerDashboard = lazy(() => import("./dashboard").then((module) => ({ default: module.OwnerDashboard })));
 
 interface CartLine {
   productId: string;
@@ -175,17 +178,17 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           <button type="button" onClick={onLogout}>Keluar</button>
         </div>
       </header>
-      {tab === "dashboard" && <OwnerDashboard />}
+      {tab === "dashboard" && <Suspense fallback={<div className="center">Memuat dashboard…</div>}><OwnerDashboard /></Suspense>}
       {kasirVisited.current && (
         <div className={`menu-keepalive ${tab === "kasir" ? "menu-active" : ""}`} hidden={tab !== "kasir"}>
           <Kasir active={tab === "kasir"} />
         </div>
       )}
-      {tab === "riwayat" && <Riwayat me={me} />}
-      {tab === "piutang" && <Piutang />}
-      {pembelianVisited.current && <div className={`menu-keepalive ${tab === "pembelian" ? "menu-active" : ""}`} hidden={tab !== "pembelian"}><Pembelian me={me} /></div>}
-      {stokVisited.current && <div className={`menu-keepalive ${tab === "stok" ? "menu-active" : ""}`} hidden={tab !== "stok"}><Stok me={me} /></div>}
-      {masterVisited.current && <div className={`menu-keepalive ${tab === "master" ? "menu-active" : ""}`} hidden={tab !== "master"}><Master me={me} /></div>}
+      {tab === "riwayat" && <Suspense fallback={<div className="center">Memuat riwayat…</div>}><Riwayat me={me} /></Suspense>}
+      {tab === "piutang" && <Suspense fallback={<div className="center">Memuat piutang…</div>}><Piutang /></Suspense>}
+      {pembelianVisited.current && <div className={`menu-keepalive ${tab === "pembelian" ? "menu-active" : ""}`} hidden={tab !== "pembelian"}><Suspense fallback={<div className="center">Memuat pembelian…</div>}><Pembelian me={me} /></Suspense></div>}
+      {stokVisited.current && <div className={`menu-keepalive ${tab === "stok" ? "menu-active" : ""}`} hidden={tab !== "stok"}><Suspense fallback={<div className="center">Memuat stok…</div>}><Stok me={me} /></Suspense></div>}
+      {masterVisited.current && <div className={`menu-keepalive ${tab === "master" ? "menu-active" : ""}`} hidden={tab !== "master"}><Suspense fallback={<div className="center">Memuat master…</div>}><Master me={me} /></Suspense></div>}
     </div>
   );
 }
@@ -270,6 +273,9 @@ function Kasir({ active }: { active: boolean }) {
   const errRef = useRef<HTMLDivElement | null>(null);
   const receiptRef = useRef<HTMLDivElement | null>(null);
   const payRef = useRef<() => void>(() => {});
+  const productSearchRequest = useRef(0);
+  const customerSearchRequest = useRef(0);
+  const stockSearchRequest = useRef(0);
   useEffect(() => {
     if (error) errRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [error]);
@@ -303,38 +309,67 @@ function Kasir({ active }: { active: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [active]);
 
+  const stockProductKey = useMemo(
+    () => [...new Set([...products.map((product) => product.id), ...cart.map((line) => line.productId)])].sort().join(","),
+    [products, cart],
+  );
+
   useEffect(() => {
-    if (!active) return;
-    const stockUrl = saleWarehouseId ? `/stock?warehouseId=${encodeURIComponent(saleWarehouseId)}` : "/stock";
-    api<{ productId: string; qtyBase: string | number }[]>(stockUrl)
-      .then((rows) => {
+    const requestId = ++stockSearchRequest.current;
+    if (!active || !saleWarehouseId || !stockProductKey) {
+      setStockByProduct({});
+      return;
+    }
+    const params = new URLSearchParams({ warehouseId: saleWarehouseId, productIds: stockProductKey });
+    api<StockListResponse>(`/stock?${params.toString()}`)
+      .then(({ items }) => {
+        if (requestId !== stockSearchRequest.current) return;
         const map: Record<string, number> = {};
-        for (const r of rows) map[r.productId] = Number(r.qtyBase ?? 0);
+        for (const row of items) map[row.productId] = Number(row.qtyBase ?? 0);
         setStockByProduct(map);
       })
       .catch(() => {});
-  }, [saleWarehouseId, active]);
+    return () => {
+      if (requestId === stockSearchRequest.current) stockSearchRequest.current++;
+    };
+  }, [stockProductKey, saleWarehouseId, active]);
 
   useEffect(() => {
     if (!active) return;
+    const requestId = ++productSearchRequest.current;
     const t = setTimeout(() => {
       api<Product[]>(`/products?limit=50&sort=popular&q=${encodeURIComponent(q)}`)
-        .then(setProducts)
-        .catch((err) => setError((err as Error).message));
+        .then((result) => {
+          if (requestId === productSearchRequest.current) setProducts(result);
+        })
+        .catch((err) => {
+          if (requestId === productSearchRequest.current) setError((err as Error).message);
+        });
     }, 200);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      if (requestId === productSearchRequest.current) productSearchRequest.current++;
+    };
   }, [q, active]);
 
   useEffect(() => {
-    if (!customerQ.trim()) {
+    const requestId = ++customerSearchRequest.current;
+    if (!active || !customerQ.trim()) {
       setCustomers([]);
       return;
     }
     const t = setTimeout(() => {
-      api<Customer[]>(`/customers?q=${encodeURIComponent(customerQ)}`).then(setCustomers).catch(() => {});
+      api<Customer[]>(`/customers?q=${encodeURIComponent(customerQ)}`)
+        .then((result) => {
+          if (requestId === customerSearchRequest.current) setCustomers(result);
+        })
+        .catch(() => {});
     }, 200);
-    return () => clearTimeout(t);
-  }, [customerQ]);
+    return () => {
+      clearTimeout(t);
+      if (requestId === customerSearchRequest.current) customerSearchRequest.current++;
+    };
+  }, [customerQ, active]);
 
   const tier = customer?.tier ?? tiers.find((t) => t.isDefault)?.code ?? tiers[0]?.code ?? "";
 

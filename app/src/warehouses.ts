@@ -205,9 +205,9 @@ export async function warehouseRoutes(app: FastifyInstance) {
       const { rows } = await sql<{ ok: boolean; fromAfter: string; toAfter: string }>`
         with cur as (
           select
-            coalesce(sum(case when warehouse_id = ${fromWarehouseId} then quantity_base else 0 end), 0) as f_qty,
-            coalesce(sum(case when warehouse_id = ${toWarehouseId} then quantity_base else 0 end), 0) as t_qty
-          from stock_movements
+            coalesce(sum(case when warehouse_id = ${fromWarehouseId} then qty_base else 0 end), 0) as f_qty,
+            coalesce(sum(case when warehouse_id = ${toWarehouseId} then qty_base else 0 end), 0) as t_qty
+          from stock_balances
           where product_id = ${unit.product_id}
         )
         select

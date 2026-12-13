@@ -75,6 +75,11 @@ export interface StockRow {
   minStock: string;
   bigUnits: { unit: string; conversion: string }[];
 }
+export interface StockListResponse {
+  items: StockRow[];
+  total: number;
+  counts: { all: number; low: number; out: number };
+}
 export interface StockLocation {
   productId: string;
   warehouseId: string;

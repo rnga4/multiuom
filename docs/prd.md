@@ -11,7 +11,7 @@ owner, admin, kasir, gudang (per toko; tiap toko data terpisah)
 1. Produk multi-satuan + harga Eceran/Grosir/Kontraktor + harga per jumlah (`min_qty`)
 2. Kasir cepat dengan katalog default Top 10 produk terlaris, satuan *expandable*, pintasan keyboard (`F2`, `Enter`), validasi stok & limit kredit, serta struk salin/cetak
 3. Penjualan tunai dan tempo, void + pembalikan stok, limit piutang, dan penerimaan cicilan / pelunasan
-4. Riwayat transaksi, stok per gudang (`GET /stock?warehouseId=...`) dari `stock_movements` append-only, penyesuaian stok masuk/keluar, serta transfer stok antar-gudang (`POST /stock/transfers`)
+4. Riwayat transaksi, stok per gudang (`GET /stock?warehouseId=...`) dari proyeksi `stock_balances` yang diperbarui atomik dari ledger `stock_movements` append-only. Daftar stok mendukung pencarian dan filter server-side, pagination, ekspor CSV seluruh hasil filter, penyesuaian stok masuk/keluar, serta transfer stok antar-gudang (`POST /stock/transfers`)
 5. Master gudang (`GET/POST /warehouses`, `PATCH /warehouses/:id/default` + tab UI Master Gudang) dan pembelian supplier + hutang usaha, cicilan hutang, serta void pembelian
 
 ## Rencana Pengembangan Berikutnya

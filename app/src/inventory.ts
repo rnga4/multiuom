@@ -49,9 +49,11 @@ export async function inventoryRoutes(app: FastifyInstance) {
       // kunci produk yang sama dengan penjualan, supaya stok tidak balapan
       await trx.selectFrom("products").select("id").where("id", "=", unit.product_id).forNoKeyUpdate().execute();
       const { rows } = await sql<{ ok: boolean; after: string }>`
-        select coalesce(sum(quantity_base), 0) + ${signed}::numeric >= 0 as ok,
-               (coalesce(sum(quantity_base), 0) + ${signed}::numeric)::text as after
-        from stock_movements where product_id = ${unit.product_id} and warehouse_id = ${warehouse.id}`.execute(trx);
+        select coalesce(balance.qty_base, 0) + ${signed}::numeric >= 0 as ok,
+               (coalesce(balance.qty_base, 0) + ${signed}::numeric)::text as after
+        from (select 1) seed
+        left join stock_balances balance
+          on balance.product_id = ${unit.product_id} and balance.warehouse_id = ${warehouse.id}`.execute(trx);
       if (!rows[0]?.ok) fail(409, "stok tidak boleh minus");
 
       const movement = await trx
@@ -176,8 +178,15 @@ export async function inventoryRoutes(app: FastifyInstance) {
   });
 
   app.get("/stock/locations", async (req, reply) => {
-    const query = z.object({ warehouseId: z.string().uuid().optional() }).safeParse(req.query);
-    if (!query.success) return reply.code(400).send({ error: "warehouseId tidak valid" });
+    const query = z.object({ warehouseId: z.string().uuid().optional(), productIds: z.string().optional() }).safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "filter lokasi tidak valid" });
+    let productIds: string[] | undefined;
+    if (query.data.productIds !== undefined) {
+      const requested = query.data.productIds.split(",");
+      const parsedIds = z.array(z.string().uuid()).max(200).safeParse(requested);
+      if (!parsedIds.success) return reply.code(400).send({ error: "productIds tidak valid (maksimal 200 produk)" });
+      productIds = [...new Set(parsedIds.data)];
+    }
     return withTenant(req.user.tid, async (trx) => {
       let select = trx
         .selectFrom("product_warehouse_locations as locations")
@@ -195,6 +204,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
         .orderBy("products.name")
         .orderBy("warehouses.code");
       if (query.data.warehouseId) select = select.where("locations.warehouse_id", "=", query.data.warehouseId);
+      if (productIds) select = select.where("locations.product_id", "in", productIds);
       return select.execute();
     });
   });

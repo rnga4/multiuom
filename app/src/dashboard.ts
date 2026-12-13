@@ -12,62 +12,78 @@ export async function dashboardRoutes(app: FastifyInstance) {
     }
 
     return withTenant(req.user.tid, async (trx) => {
-      const salesRes = await sql<{
+      const summaryRes = await sql<{
         todayTotal: string;
         todayCount: string;
         monthTotal: string;
         monthCount: string;
-      }>`
-        select
-          coalesce(sum(total) filter (where status = 'completed' and (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date), 0)::text as "todayTotal",
-          count(*) filter (where status = 'completed' and (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date)::text as "todayCount",
-          coalesce(sum(total) filter (where status = 'completed' and sold_at >= now() - interval '30 days'), 0)::text as "monthTotal",
-          count(*) filter (where status = 'completed' and sold_at >= now() - interval '30 days')::text as "monthCount"
-        from sales
-      `.execute(trx);
-
-      const purchasesRes = await sql<{
-        monthTotal: string;
-        monthCount: string;
-      }>`
-        select
-          coalesce(sum(total) filter (where status = 'received' and order_date >= (now() at time zone 'Asia/Jakarta')::date - interval '30 days'), 0)::text as "monthTotal",
-          count(*) filter (where status = 'received' and order_date >= (now() at time zone 'Asia/Jakarta')::date - interval '30 days')::text as "monthCount"
-        from purchases
-      `.execute(trx);
-
-      const recRes = await sql<{ totalOutstanding: string; count: string }>`
-        select
-          coalesce(sum(outstanding), 0)::text as "totalOutstanding",
-          count(*)::text as "count"
-        from v_receivables
-      `.execute(trx);
-
-      const payRes = await sql<{ totalOutstanding: string; count: string }>`
-        select
-          coalesce(sum(outstanding), 0)::text as "totalOutstanding",
-          count(*)::text as "count"
-        from v_payables
-      `.execute(trx);
-
-      const stockValRes = await sql<{
+        purchasesTotal: string;
+        purchasesCount: string;
+        receivablesTotal: string;
+        receivablesCount: string;
+        payablesTotal: string;
+        payablesCount: string;
         stockValue: string;
         lowStockCount: string;
         activeProducts: string;
         activeWarehouses: string;
+        overdueReceivablesTotal: string;
+        overdueReceivablesCount: string;
+        overduePayablesTotal: string;
+        overduePayablesCount: string;
       }>`
-        with bal as (
-          select product_id, coalesce(sum(qty_base), 0) as qty
+        with sales_summary as (
+          select
+            coalesce(sum(total) filter (where status = 'completed' and (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date), 0)::text as today_total,
+            count(*) filter (where status = 'completed' and (sold_at at time zone 'Asia/Jakarta')::date = (now() at time zone 'Asia/Jakarta')::date)::text as today_count,
+            coalesce(sum(total) filter (where status = 'completed' and sold_at >= now() - interval '30 days'), 0)::text as month_total,
+            count(*) filter (where status = 'completed' and sold_at >= now() - interval '30 days')::text as month_count
+          from sales
+        ),
+        purchase_summary as (
+          select
+            coalesce(sum(total) filter (where status = 'received' and order_date >= (now() at time zone 'Asia/Jakarta')::date - interval '30 days'), 0)::text as month_total,
+            count(*) filter (where status = 'received' and order_date >= (now() at time zone 'Asia/Jakarta')::date - interval '30 days')::text as month_count
+          from purchases
+        ),
+        receivables as materialized (select due_date, outstanding from v_receivables),
+        payables as materialized (select due_date, outstanding from v_payables),
+        stock_by_product as (
+          select product_id, sum(qty_base) as qty
           from v_stock_balance
           group by product_id
+        ),
+        inventory_summary as (
+          select
+            coalesce(sum(greatest(coalesce(stock_by_product.qty, 0), 0) * products.cost_price), 0)::text as stock_value,
+            count(*) filter (where products.is_active and products.track_stock and coalesce(stock_by_product.qty, 0) <= products.min_stock)::text as low_stock_count,
+            count(*) filter (where products.is_active)::text as active_products,
+            (select count(*)::text from warehouses where is_active) as active_warehouses
+          from products
+          left join stock_by_product on stock_by_product.product_id = products.id
         )
         select
-          coalesce(sum(greatest(coalesce(b.qty, 0), 0) * p.cost_price), 0)::text as "stockValue",
-          count(*) filter (where p.is_active and p.track_stock and coalesce(b.qty, 0) <= p.min_stock)::text as "lowStockCount",
-          count(*) filter (where p.is_active)::text as "activeProducts",
-          (select count(*)::text from warehouses where is_active) as "activeWarehouses"
-        from products p
-        left join bal b on b.product_id = p.id
+          sales_summary.today_total as "todayTotal",
+          sales_summary.today_count as "todayCount",
+          sales_summary.month_total as "monthTotal",
+          sales_summary.month_count as "monthCount",
+          purchase_summary.month_total as "purchasesTotal",
+          purchase_summary.month_count as "purchasesCount",
+          (select coalesce(sum(outstanding), 0)::text from receivables) as "receivablesTotal",
+          (select count(*)::text from receivables) as "receivablesCount",
+          (select coalesce(sum(outstanding), 0)::text from payables) as "payablesTotal",
+          (select count(*)::text from payables) as "payablesCount",
+          inventory_summary.stock_value as "stockValue",
+          inventory_summary.low_stock_count as "lowStockCount",
+          inventory_summary.active_products as "activeProducts",
+          inventory_summary.active_warehouses as "activeWarehouses",
+          (select coalesce(sum(outstanding), 0)::text from receivables where due_date < (now() at time zone 'Asia/Jakarta')::date) as "overdueReceivablesTotal",
+          (select count(*)::text from receivables where due_date < (now() at time zone 'Asia/Jakarta')::date) as "overdueReceivablesCount",
+          (select coalesce(sum(outstanding), 0)::text from payables where due_date < (now() at time zone 'Asia/Jakarta')::date) as "overduePayablesTotal",
+          (select count(*)::text from payables where due_date < (now() at time zone 'Asia/Jakarta')::date) as "overduePayablesCount"
+        from sales_summary
+        cross join purchase_summary
+        cross join inventory_summary
       `.execute(trx);
 
       const lowStockRes = await sql<{
@@ -158,15 +174,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
         limit 5
       `.execute(trx);
 
-      // piutang & hutang yang sudah lewat jatuh tempo
-      const overdueRecRes = await sql<{ total: string; count: string }>`
-        select
-          coalesce(sum(outstanding), 0)::text as "total",
-          count(*)::text as "count"
-        from v_receivables
-        where due_date < (now() at time zone 'Asia/Jakarta')::date
-      `.execute(trx);
-
+      // piutang yang sudah lewat jatuh tempo
       const overdueRecItemsRes = await sql<{
         saleId: string;
         invoiceNo: string;
@@ -189,46 +197,37 @@ export async function dashboardRoutes(app: FastifyInstance) {
         limit 5
       `.execute(trx);
 
-      const overduePayRes = await sql<{ total: string; count: string }>`
-        select
-          coalesce(sum(outstanding), 0)::text as "total",
-          count(*)::text as "count"
-        from v_payables
-        where due_date < (now() at time zone 'Asia/Jakarta')::date
-      `.execute(trx);
-
-      const s = salesRes.rows[0] ?? { todayTotal: "0", todayCount: "0", monthTotal: "0", monthCount: "0" };
-      const pu = purchasesRes.rows[0] ?? { monthTotal: "0", monthCount: "0" };
-      const rc = recRes.rows[0] ?? { totalOutstanding: "0", count: "0" };
-      const py = payRes.rows[0] ?? { totalOutstanding: "0", count: "0" };
-      const sv = stockValRes.rows[0] ?? {
-        stockValue: "0",
-        lowStockCount: "0",
-        activeProducts: "0",
-        activeWarehouses: "0",
+      const summary = summaryRes.rows[0] ?? {
+        todayTotal: "0", todayCount: "0", monthTotal: "0", monthCount: "0",
+        purchasesTotal: "0", purchasesCount: "0", receivablesTotal: "0", receivablesCount: "0",
+        payablesTotal: "0", payablesCount: "0", stockValue: "0", lowStockCount: "0",
+        activeProducts: "0", activeWarehouses: "0", overdueReceivablesTotal: "0",
+        overdueReceivablesCount: "0", overduePayablesTotal: "0", overduePayablesCount: "0",
       };
-      const orc = overdueRecRes.rows[0] ?? { total: "0", count: "0" };
-      const opy = overduePayRes.rows[0] ?? { total: "0", count: "0" };
 
       return {
-        salesToday: { total: s.todayTotal, count: Number(s.todayCount) },
-        sales30d: { total: s.monthTotal, count: Number(s.monthCount) },
-        purchases30d: { total: pu.monthTotal, count: Number(pu.monthCount) },
-        receivables: { total: rc.totalOutstanding, count: Number(rc.count) },
-        payables: { total: py.totalOutstanding, count: Number(py.count) },
+        salesToday: { total: summary.todayTotal, count: Number(summary.todayCount) },
+        sales30d: { total: summary.monthTotal, count: Number(summary.monthCount) },
+        purchases30d: { total: summary.purchasesTotal, count: Number(summary.purchasesCount) },
+        receivables: { total: summary.receivablesTotal, count: Number(summary.receivablesCount) },
+        payables: { total: summary.payablesTotal, count: Number(summary.payablesCount) },
         inventory: {
-          estimatedCostValue: sv.stockValue,
-          lowStockCount: Number(sv.lowStockCount),
-          activeProducts: Number(sv.activeProducts),
-          activeWarehouses: Number(sv.activeWarehouses),
+          estimatedCostValue: summary.stockValue,
+          lowStockCount: Number(summary.lowStockCount),
+          activeProducts: Number(summary.activeProducts),
+          activeWarehouses: Number(summary.activeWarehouses),
         },
         lowStockItems: lowStockRes.rows,
         recentSales: recentSalesRes.rows,
         salesDaily: dailyRes.rows.map((r) => ({ day: r.day, total: r.total, count: Number(r.count) })),
         topProducts30d: topProductsRes.rows,
         overdue: {
-          receivables: { total: orc.total, count: Number(orc.count), items: overdueRecItemsRes.rows },
-          payables: { total: opy.total, count: Number(opy.count) },
+          receivables: {
+            total: summary.overdueReceivablesTotal,
+            count: Number(summary.overdueReceivablesCount),
+            items: overdueRecItemsRes.rows,
+          },
+          payables: { total: summary.overduePayablesTotal, count: Number(summary.overduePayablesCount) },
         },
       };
     });

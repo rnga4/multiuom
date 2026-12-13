@@ -453,9 +453,12 @@ export function MasterProduk() {
       api<Product[]>("/products?limit=100"),
       api<{ id: string; code: string; name: string }[]>("/units"),
       api<Tier[]>("/price-tiers"),
-      api<StockLocation[]>("/stock/locations"),
     ])
-      .then(([p, u, t, locations]) => {
+      .then(async ([p, u, t]) => {
+        const productIds = p.map((product) => product.id);
+        const locations = productIds.length
+          ? await api<StockLocation[]>(`/stock/locations?productIds=${encodeURIComponent(productIds.join(","))}`)
+          : [];
         setProducts(p);
         setUnitOptions(u);
         setTierOptions(t);

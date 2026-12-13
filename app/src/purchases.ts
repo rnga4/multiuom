@@ -348,12 +348,18 @@ export async function purchaseRoutes(app: FastifyInstance) {
         select product_id, warehouse_id, sum(quantity_base)::text as qty from stock_movements
         where ref_type = 'purchase' and ref_id = ${id} and movement_type = 'purchase_in'
         group by product_id, warehouse_id order by product_id`.execute(trx);
-      for (const r of back) {
-        await trx.selectFrom("products").select("id").where("id", "=", r.product_id).forNoKeyUpdate().execute();
-        const { rows } = await sql<{ ok: boolean }>`
-          select coalesce(sum(quantity_base), 0) >= ${r.qty}::numeric as ok from stock_movements
-          where product_id = ${r.product_id} and warehouse_id = ${r.warehouse_id}`.execute(trx);
-        if (!rows[0]?.ok) fail(409, "stok sudah terpakai, pembelian tidak bisa dibatalkan");
+      if (back.length > 0) {
+        const productIds = [...new Set(back.map((row) => row.product_id))].sort();
+        await trx.selectFrom("products").select("id").where("id", "in", productIds).orderBy("id").forNoKeyUpdate().execute();
+        const needed = back.map((row) => sql`(${row.product_id}::uuid, ${row.warehouse_id}::uuid, ${row.qty}::numeric)`);
+        const { rows: checks } = await sql<{ ok: boolean }>`
+          with purchased(product_id, warehouse_id, qty) as (values ${sql.join(needed, sql`,`)})
+          select coalesce(balance.qty_base, 0) >= purchased.qty as ok
+          from purchased
+          left join stock_balances balance
+            on balance.product_id = purchased.product_id and balance.warehouse_id = purchased.warehouse_id
+        `.execute(trx);
+        if (checks.some((check) => !check.ok)) fail(409, "stok sudah terpakai, pembelian tidak bisa dibatalkan");
       }
 
       await trx.updateTable("purchases").set({ status: "cancelled" }).where("id", "=", id).execute();

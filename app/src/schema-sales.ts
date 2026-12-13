@@ -61,6 +61,12 @@ export interface SalesTables {
     created_by: string | null;
     note: ColumnType<string | null, string | null | undefined, string | null>;
   };
+  stock_balances: {
+    tenant_id: string;
+    warehouse_id: string;
+    product_id: string;
+    qty_base: Numeric;
+  };
   audit_logs: {
     id: Id;
     tenant_id: string;

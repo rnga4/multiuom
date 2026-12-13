@@ -93,4 +93,5 @@ Jalankan `./scripts/backup.sh` untuk membuat dump PostgreSQL terkompresi di `bac
 - Perhitungan uang, kuantitas, konversi, dan harga dilakukan server; gunakan package `shared` untuk logika satuan dan harga.
 - Nilai uang/kuantitas disimpan sebagai desimal string atau `bigint`, bukan float.
 - Transaksi tidak dihapus. Gunakan void dan reversal; `stock_movements` bersifat append-only.
+- Baca saldo stok dari `stock_balances`; trigger menjaga proyeksi ini tetap atomik terhadap setiap insert ke ledger.
 - Jangan commit `.env` atau data rahasia.

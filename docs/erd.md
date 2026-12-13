@@ -32,6 +32,8 @@ erDiagram
 
     products ||--o{ stock_movements : "log stok"
     warehouses ||--o{ stock_movements : ""
+    products ||--o{ stock_balances : "proyeksi saldo"
+    warehouses ||--o{ stock_balances : ""
 
     products {
         uuid id PK
@@ -70,11 +72,17 @@ erDiagram
         text ref_type
         uuid ref_id
     }
+    stock_balances {
+        uuid tenant_id PK
+        uuid warehouse_id PK
+        uuid product_id PK
+        numeric qty_base "saldo terproyeksi dari ledger"
+    }
 ```
 
 ## Cara hitung penting
 
-- **Stok** = `SUM(stock_movements.quantity_base)` per produk per gudang (view `v_stock_balance`).
+- **Sumber kebenaran stok** = `stock_movements` append-only. Trigger memproyeksikan setiap mutasi secara atomik ke `stock_balances`; view `v_stock_balance` membaca proyeksi untuk query cepat.
 - **Jual 3 sak semen** → `sale_items.qty = 3`, `qty_base = 3 x 40 = 120`, lalu 1 baris `stock_movements` dengan `quantity_base = -120`.
 - **Piutang** = `sales.total - SUM(payments.amount)` (view `v_receivables`).
 - **Hutang supplier** = `purchases.total - SUM(purchase_payments.amount)` (view `v_payables`).
