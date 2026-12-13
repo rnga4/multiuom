@@ -611,3 +611,50 @@ button.pill.on {
     text-align: right;
   }
 }
+
+.totals {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
+
+.totals > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-size: 0.9rem;
+}
+
+.totals > div.grand {
+  margin-top: 0.25rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border);
+  font-size: 1.05rem;
+}
+
+.payrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.payrow > input[type="number"] {
+  min-width: 0;
+  text-align: right;
+}
+
+@media (max-width: 900px) {
+  .payrow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .payrow > input[type="number"] {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+}
