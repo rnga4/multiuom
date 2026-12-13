@@ -802,3 +802,78 @@ button.pill.on {
     background: transparent;
   }
 }
+
+.catalog-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  padding: 0.15rem 0.1rem;
+}
+
+.link-btn {
+  background: transparent;
+  border: none;
+  color: var(--accent, #2563eb);
+  padding: 0.15rem 0.35rem;
+  min-height: 28px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.products {
+  max-height: calc(100vh - 210px);
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.cart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cart-head > h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.cart-count {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.clear-cart-btn {
+  min-height: 32px;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.8rem;
+}
+
+.cart-items {
+  display: grid;
+  gap: 0.45rem;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+@media (max-width: 900px) {
+  .products {
+    max-height: 360px;
+  }
+
+  .cart-items {
+    max-height: 240px;
+  }
+}

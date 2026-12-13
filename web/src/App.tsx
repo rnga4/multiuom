@@ -304,6 +304,7 @@ function Kasir() {
   }
 
   const [copiedReceipt, setCopiedReceipt] = useState(false);
+  const [showAllProducts, setShowAllProducts] = useState(false);
   const grand = Number(totals?.total ?? 0);
   const paid = payment === "" ? grand : Number(payment);
 
@@ -321,8 +322,18 @@ function Kasir() {
               </button>
             )}
           </div>
+          {!q.trim() && products.length > 12 && (
+            <div className="catalog-meta">
+              <span>
+                Menampilkan {showAllProducts ? products.length : 12} dari {products.length} produk
+              </span>
+              <button type="button" className="link-btn" onClick={() => setShowAllProducts((v) => !v)}>
+                {showAllProducts ? "Ringkas (12)" : `Tampilkan semua (${products.length})`}
+              </button>
+            </div>
+          )}
           <div className="products">
-            {products.map((p) => (
+            {(q.trim() || showAllProducts ? products : products.slice(0, 12)).map((p) => (
               <div className="product" key={p.id}>
                 <div className="pname">
                   <b>{p.name}</b>
@@ -347,44 +358,66 @@ function Kasir() {
         </section>
 
         <section className="right">
-          <h3>Keranjang</h3>
-          {!cart.length && <p className="muted">Belum ada item.</p>}
-          {cart.map((l, i) => (
-            <div className="cartline" key={l.unit.id}>
-              <div>
-                {l.name} <small>({l.unit.unit})</small>
-              </div>
-              <div className="qty-ctl">
-                <button
-                  type="button"
-                  aria-label="Kurangi jumlah"
-                  onClick={() => {
-                    const cur = Number(l.qty) || 1;
-                    const next = Math.max(0.0001, +(cur - 1).toFixed(4));
-                    setQty(i, String(next));
-                  }}
-                >
-                  −
-                </button>
-                <input type="number" min="0.0001" step="0.0001" value={l.qty} onChange={(e) => setQty(i, e.target.value)} />
-                <button
-                  type="button"
-                  aria-label="Tambah jumlah"
-                  onClick={() => {
-                    const cur = Number(l.qty) || 0;
-                    const next = +(cur + 1).toFixed(4);
-                    setQty(i, String(next));
-                  }}
-                >
-                  +
-                </button>
-              </div>
-              <span>{lineAt(l.unit, l.qty, tier) ? rupiah(lineAt(l.unit, l.qty, tier)!) : "—"}</span>
-              <button type="button" onClick={() => remove(i)} title="hapus">
-                ×
+          <div className="cart-head">
+            <h3>
+              Keranjang{cart.length > 0 ? <span className="cart-count">{cart.length} item</span> : null}
+            </h3>
+            {cart.length > 0 && (
+              <button
+                type="button"
+                className="clear-cart-btn"
+                onClick={() => {
+                  setCart([]);
+                  setPayment("");
+                  setPaymentTouched(false);
+                  saleId.current = null;
+                }}
+              >
+                Kosongkan
               </button>
+            )}
+          </div>
+          {!cart.length && <p className="muted">Belum ada item.</p>}
+          {cart.length > 0 && (
+            <div className="cart-items">
+              {cart.map((l, i) => (
+                <div className="cartline" key={l.unit.id}>
+                  <div>
+                    {l.name} <small>({l.unit.unit})</small>
+                  </div>
+                  <div className="qty-ctl">
+                    <button
+                      type="button"
+                      aria-label="Kurangi jumlah"
+                      onClick={() => {
+                        const cur = Number(l.qty) || 1;
+                        const next = Math.max(0.0001, +(cur - 1).toFixed(4));
+                        setQty(i, String(next));
+                      }}
+                    >
+                      −
+                    </button>
+                    <input type="number" min="0.0001" step="0.0001" value={l.qty} onChange={(e) => setQty(i, e.target.value)} />
+                    <button
+                      type="button"
+                      aria-label="Tambah jumlah"
+                      onClick={() => {
+                        const cur = Number(l.qty) || 0;
+                        const next = +(cur + 1).toFixed(4);
+                        setQty(i, String(next));
+                      }}
+                    >
+                      +
+                    </button>
+                  </div>
+                  <span>{lineAt(l.unit, l.qty, tier) ? rupiah(lineAt(l.unit, l.qty, tier)!) : "—"}</span>
+                  <button type="button" onClick={() => remove(i)} title="hapus">
+                    ×
+                  </button>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
 
           <div className="field">
             <label>Pelanggan (opsional, untuk tempo)</label>
