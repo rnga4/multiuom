@@ -303,6 +303,7 @@ function Kasir() {
     }
   }
 
+  const [copiedReceipt, setCopiedReceipt] = useState(false);
   const grand = Number(totals?.total ?? 0);
   const paid = payment === "" ? grand : Number(payment);
 
@@ -312,7 +313,14 @@ function Kasir() {
 
       <main>
         <section className="left">
-          <input autoFocus placeholder="Cari produk (nama, SKU, atau barcode)" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="searchbar">
+            <input autoFocus placeholder="Cari produk (nama, SKU, atau barcode)" value={q} onChange={(e) => setQ(e.target.value)} />
+            {q && (
+              <button type="button" className="clear-btn" onClick={() => setQ("")} aria-label="Bersihkan pencarian" title="Bersihkan">
+                ×
+              </button>
+            )}
+          </div>
           <div className="products">
             {products.map((p) => (
               <div className="product" key={p.id}>
@@ -346,9 +354,33 @@ function Kasir() {
               <div>
                 {l.name} <small>({l.unit.unit})</small>
               </div>
-              <input type="number" min="0.0001" step="0.0001" value={l.qty} onChange={(e) => setQty(i, e.target.value)} />
+              <div className="qty-ctl">
+                <button
+                  type="button"
+                  aria-label="Kurangi jumlah"
+                  onClick={() => {
+                    const cur = Number(l.qty) || 1;
+                    const next = Math.max(0.0001, +(cur - 1).toFixed(4));
+                    setQty(i, String(next));
+                  }}
+                >
+                  −
+                </button>
+                <input type="number" min="0.0001" step="0.0001" value={l.qty} onChange={(e) => setQty(i, e.target.value)} />
+                <button
+                  type="button"
+                  aria-label="Tambah jumlah"
+                  onClick={() => {
+                    const cur = Number(l.qty) || 0;
+                    const next = +(cur + 1).toFixed(4);
+                    setQty(i, String(next));
+                  }}
+                >
+                  +
+                </button>
+              </div>
               <span>{lineAt(l.unit, l.qty, tier) ? rupiah(lineAt(l.unit, l.qty, tier)!) : "—"}</span>
-              <button onClick={() => remove(i)} title="hapus">
+              <button type="button" onClick={() => remove(i)} title="hapus">
                 ×
               </button>
             </div>
@@ -459,7 +491,14 @@ function Kasir() {
           {paid > grand && <p className="change-ok">Kembali {rupiah(paid - grand)}</p>}
           {paid < grand &&
             (customer ? (
-              <p className="change-due">Sisa jadi piutang {rupiah(grand - paid)}</p>
+              <>
+                <p className="change-due">Sisa jadi piutang {rupiah(grand - paid)}</p>
+                {grand - paid > Number(customer.creditLimit || 0) && (
+                  <p className="credit-warn">
+                    Melebihi limit piutang {customer.name} ({rupiah(customer.creditLimit)}).
+                  </p>
+                )}
+              </>
             ) : (
               <p className="change-due">Pilih pelanggan untuk jual tempo.</p>
             ))}
@@ -470,7 +509,31 @@ function Kasir() {
 
           {result && (
             <div className="receipt">
-              <h3>Struk</h3>
+              <div className="receipt-head">
+                <h3>Struk</h3>
+                <div className="receipt-actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lines = [
+                        `Nota: ${result.invoiceNo}`,
+                        ...result.lines.map((l) => `${l.name} x ${l.qty} ${l.unit} = ${rupiah(l.total)}`),
+                        `Total: ${rupiah(result.total)}`,
+                      ];
+                      if (Number(result.change) > 0) lines.push(`Kembali: ${rupiah(result.change)}`);
+                      navigator.clipboard?.writeText(lines.join("\n")).then(() => {
+                        setCopiedReceipt(true);
+                        setTimeout(() => setCopiedReceipt(false), 1800);
+                      });
+                    }}
+                  >
+                    {copiedReceipt ? "Tersalin" : "Salin Struk"}
+                  </button>
+                  <button type="button" onClick={() => window.print()}>
+                    Cetak
+                  </button>
+                </div>
+              </div>
               <p className="muted">{result.invoiceNo}</p>
               {result.lines.map((l, i) => (
                 <div className="rline" key={i}>
