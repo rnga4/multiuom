@@ -19,6 +19,11 @@ const createBody = z.object({
   payment: z.object({ amount: z.number().positive().max(1e12), method: z.enum(["cash", "transfer", "qris", "other"]) }).optional(),
 });
 const params = z.object({ id: z.string().uuid() });
+const voidBody = z.object({ reason: z.string().trim().max(200).optional() });
+const listQuery = z.object({
+  q: z.string().trim().max(100).default(""),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
 
 export function fail(statusCode: number, message: string): never {
   throw Object.assign(new Error(message), { statusCode });
@@ -209,6 +214,8 @@ export async function salesRoutes(app: FastifyInstance) {
     if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
     const p = params.safeParse(req.params);
     if (!p.success) return reply.code(400).send({ error: "id tidak valid" });
+    const b = voidBody.safeParse(req.body ?? {});
+    if (!b.success) return reply.code(400).send({ error: "input tidak valid" });
     const { tid: tenant_id, sub: userId } = req.user;
     const { id } = p.data;
 
@@ -224,14 +231,28 @@ export async function salesRoutes(app: FastifyInstance) {
         insert into stock_movements (tenant_id, warehouse_id, product_id, quantity_base, movement_type, ref_type, ref_id, unit_cost, created_by)
         select tenant_id, warehouse_id, product_id, -quantity_base, 'void_reversal', ref_type, ref_id, unit_cost, ${userId}
         from stock_movements where ref_type = 'sale' and ref_id = ${id} and movement_type = 'sale_out'`.execute(trx);
-      await trx.insertInto("audit_logs").values({ tenant_id, user_id: userId, action: "sale.void", entity: "sales", entity_id: id }).execute();
+      await trx
+        .insertInto("audit_logs")
+        .values({
+          tenant_id,
+          user_id: userId,
+          action: "sale.void",
+          entity: "sales",
+          entity_id: id,
+          new_data: b.data.reason ? JSON.stringify({ reason: b.data.reason }) : null,
+        })
+        .execute();
     });
     return { ok: true };
   });
 
-  app.get("/sales", async (req) =>
-    withTenant(req.user.tid, (trx) =>
-      trx
+  app.get("/sales", async (req, reply) => {
+    const query = listQuery.safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
+    const { q, limit } = query.data;
+    const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+    return withTenant(req.user.tid, (trx) => {
+      let select = trx
         .selectFrom("sales")
         .leftJoin("customers", "customers.id", "sales.customer_id")
         .select([
@@ -243,10 +264,11 @@ export async function salesRoutes(app: FastifyInstance) {
           "customers.name as customer",
         ])
         .orderBy("sales.sold_at", "desc")
-        .limit(50)
-        .execute(),
-    ),
-  );
+        .limit(limit);
+      if (q) select = select.where((eb) => eb.or([eb("sales.invoice_no", "ilike", like), eb("customers.name", "ilike", like)]));
+      return select.execute();
+    });
+  });
 
   app.get("/sales/:id", async (req, reply) => {
     const p = params.safeParse(req.params);

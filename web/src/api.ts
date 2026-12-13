@@ -23,7 +23,8 @@ async function request<T>(path: string, init: RequestInit, canRefresh: boolean):
   const res = await fetch(path, {
     ...init,
     headers: {
-      "content-type": "application/json",
+      // content-type hanya kalau ada body: Fastify menolak body JSON kosong (mis. void tanpa body)
+      ...(init.body ? { "content-type": "application/json" } : {}),
       ...(access ? { authorization: `Bearer ${access}` } : {}),
       ...init.headers,
     },

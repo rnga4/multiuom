@@ -1,46 +1,9 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { cartTotal, lineTotal, pickPrice } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
+import { rupiah, type Customer, type Me, type Product, type ProductUnit, type Tier } from "./lib";
+import { Piutang, Riwayat, Stok } from "./pages";
 
-interface Price {
-  tier: string;
-  minQty: string;
-  price: string;
-}
-interface ProductUnit {
-  id: string;
-  unit: string;
-  conversion: string;
-  barcode: string | null;
-  isDefaultSale: boolean;
-  prices: Price[];
-}
-interface Product {
-  id: string;
-  sku: string;
-  name: string;
-  baseUnit: string;
-  units: ProductUnit[];
-}
-interface Customer {
-  id: string;
-  name: string;
-  phone: string | null;
-  creditLimit: string;
-  paymentTermDays: number;
-  tier: string | null;
-}
-interface Tier {
-  code: string;
-  name: string;
-  isDefault: boolean;
-}
-interface Me {
-  id: string;
-  name: string;
-  email: string;
-  role: string;
-}
 interface CartLine {
   unit: ProductUnit;
   name: string;
@@ -53,9 +16,6 @@ interface SaleResult {
   outstanding: string;
   lines: { name: string; unit: string; qty: string; total: string }[];
 }
-
-const rupiah = (v: string | number) =>
-  "Rp " + Number(v).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function priceAt(unit: ProductUnit, qty: string, tier: string): string | null {
   try {
@@ -93,13 +53,57 @@ export default function App() {
   if (!ready) return <div className="center">Memuat…</div>;
   if (!me) return <Login onLogin={setMe} />;
   return (
-    <Kasir
+    <Shell
       me={me}
       onLogout={() => {
         setTokens(null);
         setMe(null);
       }}
     />
+  );
+}
+
+type Tab = "kasir" | "riwayat" | "piutang" | "stok";
+
+function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
+  const tabs: [Tab, string][] =
+    me.role === "warehouse"
+      ? [["stok", "Stok"]]
+      : me.role === "cashier"
+        ? [
+            ["kasir", "Kasir"],
+            ["riwayat", "Riwayat"],
+            ["piutang", "Piutang"],
+          ]
+        : [
+            ["kasir", "Kasir"],
+            ["riwayat", "Riwayat"],
+            ["piutang", "Piutang"],
+            ["stok", "Stok"],
+          ];
+  const [tab, setTab] = useState<Tab>(tabs[0]![0]);
+
+  return (
+    <div className="app">
+      <header>
+        <strong>Kasir</strong>
+        <nav>
+          {tabs.map(([id, label]) => (
+            <button key={id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+        <span>
+          {me.name} · {me.role}
+        </span>
+        <button onClick={onLogout}>Keluar</button>
+      </header>
+      {tab === "kasir" && <Kasir />}
+      {tab === "riwayat" && <Riwayat me={me} />}
+      {tab === "piutang" && <Piutang />}
+      {tab === "stok" && <Stok me={me} />}
+    </div>
   );
 }
 
@@ -150,7 +154,7 @@ function Login({ onLogin }: { onLogin: (me: Me) => void }) {
   );
 }
 
-function Kasir({ me, onLogout }: { me: Me; onLogout: () => void }) {
+function Kasir() {
   const [q, setQ] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
   const [tiers, setTiers] = useState<Tier[]>([]);
@@ -210,15 +214,6 @@ function Kasir({ me, onLogout }: { me: Me; onLogout: () => void }) {
   useEffect(() => {
     if (!paymentTouched) setPayment(totals?.total ?? "");
   }, [totals, paymentTouched]);
-
-  if (me.role === "warehouse") {
-    return (
-      <div className="center">
-        <p>Akun gudang tidak bisa memakai kasir.</p>
-        <button onClick={onLogout}>Keluar</button>
-      </div>
-    );
-  }
 
   function add(p: Product, unit: ProductUnit) {
     setResult(null);
@@ -284,15 +279,7 @@ function Kasir({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const paid = payment === "" ? grand : Number(payment);
 
   return (
-    <div className="app">
-      <header>
-        <strong>Kasir</strong>
-        <span>
-          {me.name} · {me.role}
-        </span>
-        <button onClick={onLogout}>Keluar</button>
-      </header>
-
+    <>
       {error && <div className="error">{error}</div>}
 
       <main>
@@ -471,6 +458,6 @@ function Kasir({ me, onLogout }: { me: Me; onLogout: () => void }) {
           )}
         </section>
       </main>
-    </div>
+    </>
   );
 }

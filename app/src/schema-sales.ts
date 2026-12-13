@@ -61,5 +61,13 @@ export interface SalesTables {
     created_by: string | null;
     note: ColumnType<string | null, string | null | undefined, string | null>;
   };
-  audit_logs: { id: Id; tenant_id: string; user_id: string; action: string; entity: string; entity_id: string };
+  audit_logs: {
+    id: Id;
+    tenant_id: string;
+    user_id: string;
+    action: string;
+    entity: string;
+    entity_id: string;
+    new_data: ColumnType<unknown, string | null | undefined, string | null>;
+  };
 }

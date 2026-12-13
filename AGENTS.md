@@ -19,6 +19,7 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
     npm test -w app                               # uang + alur jual/void (butuh DB dev nyala)
     npm test -w shared
     PW=... npm run create-user -w app -- demo <email> "<nama>"   # owner
+    ./scripts/backup.sh                           # pg_dump -> backups/ (cron 03:30, simpan 14)
 
 ## Aturan wajib
 - Query data toko hanya lewat withTenant(); app konek sebagai app_user
@@ -33,6 +34,7 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 ## Status
 Selesai: schema + hardening, login, produk, shared, penjualan + void, stok masuk/penyesuaian,
 pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /products/:id/prices),
-riwayat transaksi (GET /sales, GET /sales/:id), UI kasir (web/), Dockerfile app
+riwayat transaksi + cari nota (GET /sales), UI kasir (web/: kasir, riwayat+void+cetak, piutang+cicilan, stok),
+Dockerfile app, backup harian (scripts/backup.sh, cron 03:30, simpan 14 file di backups/)
 Belum: pembelian supplier + hutang, logout/revoke token, PWA offline (Dexie), qty < 1 tanpa harga dasar
 db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run)

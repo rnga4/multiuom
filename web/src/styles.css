@@ -92,7 +92,23 @@ header span {
   color: #66707a;
   font-size: 0.9rem;
 }
-header button {
+header nav {
+  display: flex;
+  gap: 0.15rem;
+}
+header nav button {
+  border: 0;
+  background: transparent;
+  color: #44505c;
+  padding: 0.4rem 0.7rem;
+  border-radius: 6px;
+}
+header nav button.on {
+  background: #eef5ff;
+  color: #12457f;
+  font-weight: 600;
+}
+header > button {
   margin-left: auto;
   border: 1px solid #c8ced6;
   background: #fff;
@@ -292,6 +308,90 @@ main {
   background: #1f6feb;
   color: #fff;
 }
+.receipt button.danger {
+  background: #a32020;
+}
+
+/* daftar tabel (riwayat, stok) */
+main.single {
+  grid-template-columns: 1fr;
+  max-width: 900px;
+}
+.list {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 0.75rem;
+  font-size: 0.92rem;
+}
+.list th {
+  text-align: left;
+  font-weight: 600;
+  color: #66707a;
+  border-bottom: 1px solid #e3e7ec;
+  padding: 0.4rem 0.3rem;
+}
+.list td {
+  padding: 0.45rem 0.3rem;
+  border-bottom: 1px solid #eef1f4;
+  vertical-align: top;
+}
+.list tbody tr {
+  cursor: pointer;
+}
+.list tr.on {
+  background: #eef5ff;
+}
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tag-void {
+  background: #fde8e8;
+  color: #8a1c1c;
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+}
+.tag-late {
+  color: #a32020;
+  font-weight: 600;
+}
+
+/* piutang */
+.piutang {
+  display: grid;
+  grid-template-columns: 1fr 120px 110px auto;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid #eef1f4;
+}
+.piutang button {
+  border: 0;
+  border-radius: 6px;
+  background: #1a7f37;
+  color: #fff;
+  padding: 0.45rem 0.8rem;
+  font-weight: 600;
+}
+
+/* form stok */
+.form {
+  display: grid;
+  gap: 0.75rem;
+}
+.form label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: #44505c;
+}
+
+@media (max-width: 620px) {
+  .piutang {
+    grid-template-columns: 1fr 1fr;
+  }
+}
 
 @media (max-width: 860px) {
   main {
@@ -300,6 +400,9 @@ main {
   }
   .right {
     position: static;
+  }
+  header {
+    flex-wrap: wrap;
   }
 }
 
