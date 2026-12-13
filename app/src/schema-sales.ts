@@ -5,7 +5,7 @@ type Numeric = ColumnType<string, number | string, number | string>;
 type Stamp = ColumnType<Date, Date | undefined, Date>;
 
 export interface SalesTables {
-  warehouses: { id: Id; tenant_id: string; code: string; is_default: boolean; is_active: boolean };
+  warehouses: { id: Id; tenant_id: string; code: string; name: string; address: string | null; is_default: boolean; is_active: boolean };
   customers: { id: Id; tenant_id: string; name: string; phone: string | null; price_tier_id: string | null; credit_limit: Numeric; payment_term_days: number; is_active: boolean };
   sales: {
     id: Id;
@@ -54,7 +54,7 @@ export interface SalesTables {
     warehouse_id: string;
     product_id: string;
     quantity_base: Numeric;
-    movement_type: "sale_out" | "void_reversal" | "adjustment" | "opening" | "purchase_in";
+    movement_type: "sale_out" | "void_reversal" | "adjustment" | "opening" | "purchase_in" | "transfer_in" | "transfer_out";
     ref_type: string | null;
     ref_id: string | null;
     unit_cost: Numeric | null;

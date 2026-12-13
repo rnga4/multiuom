@@ -248,8 +248,12 @@ function PayRow({ r, onPay }: { r: Receivable; onPay: (r: Receivable, amount: st
 }
 
 // ---------- Stok: lihat + stok masuk/penyesuaian ----------
+type Warehouse = { id: string; code: string; name: string; address: string | null; isDefault: boolean; isActive: boolean };
+
 export function Stok({ me }: { me: Me }) {
   const [products, setProducts] = useState<Product[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [warehouseId, setWarehouseId] = useState("");
   const [stock, setStock] = useState<StockRow[]>([]);
   const [filterQ, setFilterQ] = useState("");
   const [productId, setProductId] = useState("");
@@ -257,19 +261,45 @@ export function Stok({ me }: { me: Me }) {
   const [qty, setQty] = useState("");
   const [type, setType] = useState<"opening" | "adjustment">("adjustment");
   const [note, setNote] = useState("");
+  const [fromWh, setFromWh] = useState("");
+  const [toWh, setToWh] = useState("");
+  const [tfProductId, setTfProductId] = useState("");
+  const [tfUnitId, setTfUnitId] = useState("");
+  const [tfQty, setTfQty] = useState("");
+  const [tfNote, setTfNote] = useState("");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
 
-  function load() {
-    Promise.all([api<Product[]>("/products?limit=100"), api<StockRow[]>("/stock")])
-      .then(([p, s]) => {
-        setProducts(p);
-        setStock(s);
+  function loadWarehouses() {
+    api<Warehouse[]>("/warehouses")
+      .then((ws) => {
+        setWarehouses(ws);
+        const def = ws.find((w) => w.isDefault) ?? ws[0];
+        if (def) {
+          setFromWh((prev) => prev || def.id);
+          const other = ws.find((w) => w.id !== def.id);
+          if (other) setToWh((prev) => prev || other.id);
+        }
       })
       .catch((err) => setError((err as Error).message));
   }
-  useEffect(load, []);
+
+  function load(whFilter = warehouseId) {
+    const stockUrl = whFilter ? `/stock?warehouseId=${encodeURIComponent(whFilter)}` : "/stock";
+    Promise.all([api<Product[]>("/products?limit=100"), api<StockRow[]>(stockUrl)])
+      .then(([p, st]) => {
+        setProducts(p);
+        setStock(st);
+      })
+      .catch((err) => setError((err as Error).message));
+  }
+  useEffect(() => {
+    loadWarehouses();
+  }, []);
+  useEffect(() => {
+    load(warehouseId);
+  }, [warehouseId]);
 
   const product = products.find((p) => p.id === productId);
   const stokProduk = stock.find((s) => s.sku === product?.sku);
@@ -282,7 +312,13 @@ export function Stok({ me }: { me: Me }) {
     try {
       const res = await api<{ stockAfter: string }>("/stock/adjustments", {
         method: "POST",
-        body: JSON.stringify({ productUnitId: unitId, qty: Number(qty), type, note }),
+        body: JSON.stringify({
+          productUnitId: unitId,
+          qty: Number(qty),
+          type,
+          note,
+          ...(warehouseId ? { warehouseId } : {}),
+        }),
       });
       setInfo(`Tersimpan. Stok sekarang ${res.stockAfter} ${product?.baseUnit ?? ""}.`);
       setQty("");
@@ -303,11 +339,21 @@ export function Stok({ me }: { me: Me }) {
         <h3>Stok</h3>
         {error && <div className="error">{error}</div>}
         {info && <p className="muted">{info}</p>}
-        <input
-          placeholder="Filter SKU atau nama produk..."
-          value={filterQ}
-          onChange={(e) => setFilterQ(e.target.value)}
-        />
+        <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+          <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+            <option value="">Semua Gudang</option>
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.code} — {w.name}{w.isDefault ? " (Default)" : ""}
+              </option>
+            ))}
+          </select>
+          <input
+            placeholder="Filter SKU atau nama produk..."
+            value={filterQ}
+            onChange={(e) => setFilterQ(e.target.value)}
+          />
+        </div>
         <table className="list">
           <thead>
             <tr>
@@ -400,8 +446,133 @@ export function Stok({ me }: { me: Me }) {
             Catatan
             <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="mis. kiriman supplier, barang pecah" required minLength={3} />
           </label>
+          <label>
+            Gudang Target (opsional, kosong = default)
+            <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+              <option value="">Gudang Default</option>
+              {warehouses
+                .filter((w) => w.isActive)
+                .map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.code} — {w.name}
+                  </option>
+                ))}
+            </select>
+          </label>
           <button className="pay" disabled={busy || !productId || !unitId || !Number(qty) || note.trim().length < 3}>
             {busy ? "Menyimpan…" : "Simpan"}
+          </button>
+        </form>
+
+        <h3 style={{ marginTop: 20 }}>Transfer stok antar-gudang</h3>
+        <form
+          className="form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setError("");
+            setInfo("");
+            setBusy(true);
+            try {
+              const res = await api<{ qtyBase: string; fromAfter: string; toAfter: string }>("/stock/transfers", {
+                method: "POST",
+                body: JSON.stringify({
+                  fromWarehouseId: fromWh,
+                  toWarehouseId: toWh,
+                  productUnitId: tfUnitId,
+                  qty: Number(tfQty),
+                  note: tfNote.trim() || undefined,
+                }),
+              });
+              setInfo(`Transfer ${res.qtyBase} sukses (asal: ${res.fromAfter}, tujuan: ${res.toAfter}).`);
+              setTfQty("");
+              setTfNote("");
+              load(warehouseId);
+            } catch (err) {
+              setError((err as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <label>
+            Dari Gudang
+            <select value={fromWh} onChange={(e) => setFromWh(e.target.value)} required>
+              <option value="">— pilih —</option>
+              {warehouses
+                .filter((w) => w.isActive)
+                .map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.code} — {w.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label>
+            Ke Gudang
+            <select value={toWh} onChange={(e) => setToWh(e.target.value)} required>
+              <option value="">— pilih —</option>
+              {warehouses
+                .filter((w) => w.isActive && w.id !== fromWh)
+                .map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.code} — {w.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label>
+            Produk
+            <select
+              value={tfProductId}
+              onChange={(e) => {
+                setTfProductId(e.target.value);
+                const p = products.find((x) => x.id === e.target.value);
+                setTfUnitId(p?.units.find((u) => u.unit === p.baseUnit)?.id ?? p?.units[0]?.id ?? "");
+              }}
+              required
+            >
+              <option value="">— pilih —</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.sku} — {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Satuan &amp; Jumlah
+            <div style={{ display: "flex", gap: 8 }}>
+              <select value={tfUnitId} onChange={(e) => setTfUnitId(e.target.value)} required>
+                {(products.find((p) => p.id === tfProductId)?.units ?? []).map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.unit}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="number"
+                step="any"
+                min="0.0001"
+                placeholder="0"
+                value={tfQty}
+                onChange={(e) => setTfQty(e.target.value)}
+                required
+              />
+            </div>
+          </label>
+          <label>
+            Catatan (opsional)
+            <input
+              placeholder="Contoh: Kirim stok ke cabang"
+              value={tfNote}
+              onChange={(e) => setTfNote(e.target.value)}
+            />
+          </label>
+          <button
+            className="pay"
+            disabled={busy || !fromWh || !toWh || fromWh === toWh || !tfProductId || !tfUnitId || !Number(tfQty)}
+          >
+            {busy ? "Memproses…" : "Transfer Stok"}
           </button>
         </form>
       </section>
@@ -1565,13 +1736,164 @@ export function MasterUser() {
 // Master Data: Wrapper
 // =====================================================================
 
+
+function MasterGudang() {
+  const [rows, setRows] = useState<Warehouse[]>([]);
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [isDefault, setIsDefault] = useState(false);
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  function load() {
+    api<Warehouse[]>("/warehouses")
+      .then(setRows)
+      .catch((err) => setError((err as Error).message));
+  }
+  useEffect(load, []);
+
+  async function createWh(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const created = await api<Warehouse>("/warehouses", {
+        method: "POST",
+        body: JSON.stringify({
+          code: code.trim(),
+          name: name.trim(),
+          address: address.trim() || null,
+          isDefault,
+        }),
+      });
+      setInfo(`Gudang ${created.code} — ${created.name} ditambahkan.`);
+      setCode("");
+      setName("");
+      setAddress("");
+      setIsDefault(false);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function setDefault(id: string) {
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      const updated = await api<Warehouse>(`/warehouses/${encodeURIComponent(id)}/default`, {
+        method: "PATCH",
+      });
+      setInfo(`Gudang default diubah ke ${updated.code} — ${updated.name}.`);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="page">
+      <section className="left">
+        <h3>Daftar Gudang</h3>
+        {error && <div className="error">{error}</div>}
+        {info && <p className="muted">{info}</p>}
+        <table className="list">
+          <thead>
+            <tr>
+              <th>Kode</th>
+              <th>Nama</th>
+              <th>Alamat</th>
+              <th>Status</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((w) => (
+              <tr key={w.id}>
+                <td><b>{w.code}</b></td>
+                <td>{w.name}</td>
+                <td className="muted">{w.address || "—"}</td>
+                <td>
+                  {w.isDefault ? "Default" : w.isActive ? "Aktif" : "Nonaktif"}
+                </td>
+                <td>
+                  {!w.isDefault && w.isActive && (
+                    <button type="button" disabled={busy} onClick={() => setDefault(w.id)}>
+                      Jadikan Default
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="right">
+        <h3>Tambah Gudang</h3>
+        <form className="form" onSubmit={createWh}>
+          <label>
+            Kode Gudang
+            <input
+              placeholder="mis. CAB1"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              maxLength={24}
+              required
+            />
+          </label>
+          <label>
+            Nama Gudang
+            <input
+              placeholder="mis. Gudang Cabang Kemayoran"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={100}
+              required
+            />
+          </label>
+          <label>
+            Alamat (opsional)
+            <input
+              placeholder="Alamat / lokasi gudang"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              maxLength={250}
+            />
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={isDefault}
+              onChange={(e) => setIsDefault(e.target.checked)}
+            />
+            Jadikan gudang default
+          </label>
+          <button className="pay" disabled={busy || code.trim().length < 2 || name.trim().length < 2}>
+            {busy ? "Menyimpan…" : "Simpan Gudang"}
+          </button>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 export function Master({ me }: { me: Me }) {
-  const [tab, setTab] = useState<"produk" | "harga" | "pelanggan" | "user">("produk");
+  const [tab, setTab] = useState<"produk" | "harga" | "pelanggan" | "gudang" | "user">("produk");
 
   const tabs: [string, string][] = [
     ["produk", "Produk"],
     ["harga", "Harga"],
     ["pelanggan", "Pelanggan"],
+    ["gudang", "Gudang"],
     ["user", "Akun"],
   ];
 
@@ -1582,7 +1904,7 @@ export function Master({ me }: { me: Me }) {
           <button
             key={id}
             className={tab === id ? "on" : ""}
-            onClick={() => setTab(id as "produk" | "harga" | "pelanggan" | "user")}
+            onClick={() => setTab(id as "produk" | "harga" | "pelanggan" | "gudang" | "user")}
           >
             {label}
           </button>
@@ -1592,6 +1914,7 @@ export function Master({ me }: { me: Me }) {
       {tab === "produk" && <MasterProduk />}
       {tab === "harga" && <MasterHarga />}
       {tab === "pelanggan" && <MasterPelanggan />}
+      {tab === "gudang" && <MasterGudang />}
       {tab === "user" && <MasterUser />}
     </div>
   );

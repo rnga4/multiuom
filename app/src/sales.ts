@@ -337,16 +337,29 @@ export async function salesRoutes(app: FastifyInstance) {
     });
   });
 
-  app.get("/stock", async (req) =>
-    withTenant(req.user.tid, async (trx) => {
-      const { rows } = await sql<{ sku: string; name: string; qtyBase: string; unit: string }>`
-        select p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
-        from products p
-        join units u on u.id = p.base_unit_id
-        left join stock_movements m on m.product_id = p.id
-        where p.is_active and p.track_stock
-        group by p.id, u.code order by p.name`.execute(trx);
+  app.get("/stock", async (req, reply) => {
+    const q = (req.query as { warehouseId?: string } | undefined)?.warehouseId;
+    if (q) {
+      const okUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q);
+      if (!okUuid) return reply.code(400).send({ error: "warehouseId tidak valid" });
+    }
+    return withTenant(req.user.tid, async (trx) => {
+      const { rows } = q
+        ? await sql<{ sku: string; name: string; qtyBase: string; unit: string }>`
+            select p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
+            from products p
+            join units u on u.id = p.base_unit_id
+            left join stock_movements m on m.product_id = p.id and m.warehouse_id = ${q}::uuid
+            where p.is_active and p.track_stock
+            group by p.id, u.code order by p.name`.execute(trx)
+        : await sql<{ sku: string; name: string; qtyBase: string; unit: string }>`
+            select p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
+            from products p
+            join units u on u.id = p.base_unit_id
+            left join stock_movements m on m.product_id = p.id
+            where p.is_active and p.track_stock
+            group by p.id, u.code order by p.name`.execute(trx);
       return rows;
-    }),
-  );
+    });
+  });
 }

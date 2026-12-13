@@ -11,6 +11,7 @@ const body = z
     productUnitId: z.string().uuid(),
     qty: z.number().min(-1e9).max(1e9).refine((n) => Math.abs(n) >= 0.0001, "qty tidak boleh 0"),
     type: z.enum(["opening", "adjustment"]),
+    warehouseId: z.string().uuid().optional(),
     note: z.string().trim().min(3, "catatan wajib diisi").max(200),
   })
   .refine((b) => b.type !== "opening" || b.qty > 0, "stok awal harus positif");
@@ -22,7 +23,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
     if (req.user.role === "cashier") return reply.code(403).send({ error: "forbidden" });
     const parsed = body.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues.map((i) => i.message).join(", ") });
-    const { productUnitId, qty, type, note } = parsed.data;
+    const { productUnitId, qty, type, note, warehouseId } = parsed.data;
     const { tid: tenant_id, sub: userId } = req.user;
 
     const result = await withTenant(tenant_id, async (trx) => {
@@ -35,8 +36,10 @@ export async function inventoryRoutes(app: FastifyInstance) {
       if (!unit) fail(404, "satuan produk tidak ada");
       if (!unit.track_stock) fail(400, "produk ini tidak pakai stok");
 
-      const warehouse = await trx.selectFrom("warehouses").select("id").where("is_default", "=", true).executeTakeFirst();
-      if (!warehouse) fail(400, "gudang default belum ada");
+      const warehouse = warehouseId
+        ? await trx.selectFrom("warehouses").select("id").where("id", "=", warehouseId).where("is_active", "=", true).executeTakeFirst()
+        : await trx.selectFrom("warehouses").select("id").where("is_default", "=", true).executeTakeFirst();
+      if (!warehouse) fail(400, warehouseId ? "gudang tidak aktif atau tidak ada" : "gudang default belum ada");
 
       const base = calc(() => toBaseQty(Math.abs(qty), unit.conversion));
       const signed = qty < 0 ? `-${base}` : base;

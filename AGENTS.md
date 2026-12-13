@@ -35,10 +35,13 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 ## Status
 Selesai: schema + hardening, login, produk, shared, penjualan + void, stok masuk/penyesuaian,
 pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /products/:id/prices),
-riwayat transaksi + cari nota (GET /sales), UI kasir (web/: kasir, riwayat+void+cetak, piutang+cicilan,
-pembelian+hutang, stok), pembelian supplier (POST /purchases + stok masuk + harga pokok terakhir,
-/suppliers, /payables, cicilan hutang, void pembelian), Dockerfile app, backup harian (cron 03:30, simpan 14 file),
-buat toko baru + owner via scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API)
-Belum: PWA offline (Dexie)
-Logout mencabut refresh token (users.token_version, db/init/005); access token mati sendiri <= 15 menit
-db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run)
+riwayat transaksi + cari nota (GET /sales), UI kasir (Top 10 terlaris, expand satuan, sticky total/bayar,
+salin & cetak struk), penyempurnaan UI riwayat + piutang + stok, pembelian supplier (POST /purchases +
+stok masuk + harga pokok terakhir, /suppliers, /payables, cicilan hutang, void pembelian),
+multi-warehouse (GET/POST /warehouses, PATCH /warehouses/:id/default, POST /stock/transfers,
+filter gudang di GET /stock & penyesuaian stok, UI filter gudang, transfer antar-gudang, & tab Master Gudang),
+Dockerfile app, backup harian (cron 03:30, simpan 14 file), buat toko baru + owner via
+scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API).
+Belum: pemilihan gudang di form penjualan/pembelian UI, PWA offline (Dexie).
+Logout mencabut refresh token (users.token_version, db/init/005); access token mati sendiri <= 15 menit.
+db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run).
