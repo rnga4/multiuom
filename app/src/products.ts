@@ -13,6 +13,12 @@ const code = z.string().trim().min(1).max(20);
 const money = z.number().min(0).max(1e12);
 
 const idParams = z.object({ id: z.string().uuid() });
+const productPatchBody = z.object({
+  sku: z.string().trim().min(1).max(60).optional(),
+  name: z.string().trim().min(1).max(160).optional(),
+  minStock: z.number().min(0).max(1e9).optional(),
+  isActive: z.boolean().optional(),
+});
 const priceBody = z.object({
   prices: z
     .array(
@@ -213,6 +219,45 @@ export async function productRoutes(app: FastifyInstance) {
       if (err instanceof Error && "code" in err && err.code === "23505") {
         return reply.code(409).send({ error: "SKU, barcode, atau harga sudah dipakai" });
       }
+      throw err;
+    }
+  });
+
+  app.patch("/products/:id", async (req, reply) => {
+    if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
+    const params = idParams.safeParse(req.params);
+    const body = productPatchBody.safeParse(req.body);
+    if (!params.success || !body.success) return reply.code(400).send({ error: "input tidak valid" });
+    const b = body.data;
+    const productId = params.data.id;
+
+    const values: Record<string, unknown> = {};
+    if (b.sku !== undefined) values.sku = b.sku;
+    if (b.name !== undefined) values.name = b.name;
+    if (b.minStock !== undefined) values.min_stock = b.minStock;
+    if (b.isActive !== undefined) values.is_active = b.isActive;
+    if (Object.keys(values).length === 0) return reply.code(400).send({ error: "tidak ada perubahan" });
+
+    try {
+      const updated = await withTenant(req.user.tid, async (trx) => {
+        const existing = await trx.selectFrom("products").select("id").where("id", "=", productId).executeTakeFirst();
+        if (!existing) fail400("produk tidak ada");
+        const row = await trx
+          .updateTable("products")
+          .set(values)
+          .where("id", "=", productId)
+          .returning(["id", "sku", "name", "min_stock as minStock", "is_active as isActive"])
+          .executeTakeFirstOrThrow();
+        await trx
+          .insertInto("audit_logs")
+          .values({ tenant_id: req.user.tid, user_id: req.user.sub, action: "product.update", entity: "products", entity_id: productId })
+          .execute();
+        return row;
+      });
+      return reply.send(updated);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === "23505") return reply.code(400).send({ error: "SKU sudah dipakai" });
       throw err;
     }
   });

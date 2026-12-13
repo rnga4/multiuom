@@ -11,6 +11,13 @@ const body = z.object({
   role: z.enum(["owner", "admin", "cashier", "warehouse"]),
 });
 
+const paramsSchema = z.object({ id: z.string().uuid() });
+const patchBody = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  role: z.enum(["owner", "admin", "cashier", "warehouse"]).optional(),
+  isActive: z.boolean().optional(),
+});
+
 export async function userRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
 
@@ -45,5 +52,48 @@ export async function userRoutes(app: FastifyInstance) {
       if (err instanceof Error && "code" in err && err.code === "23505") return reply.code(409).send({ error: "email sudah dipakai" });
       throw err;
     }
+  });
+
+  app.patch("/users/:id", async (req, reply) => {
+    if (req.user.role !== "owner" && req.user.role !== "admin") return reply.code(403).send({ error: "forbidden" });
+    const p = paramsSchema.safeParse(req.params);
+    const parsed = patchBody.safeParse(req.body);
+    if (!p.success || !parsed.success) return reply.code(400).send({ error: "input tidak valid" });
+    const b = parsed.data;
+    const targetId = p.data.id;
+
+    if (b.role === "owner" && req.user.role !== "owner") return reply.code(403).send({ error: "hanya owner bisa menetapkan role owner" });
+    if (b.isActive === false && targetId === req.user.sub) return reply.code(400).send({ error: "tidak bisa menonaktifkan akun sendiri" });
+
+    const updated = await withTenant(req.user.tid, async (trx) => {
+      const existing = await trx
+        .selectFrom("users")
+        .select(["id", "role", "token_version"])
+        .where("id", "=", targetId)
+        .executeTakeFirst();
+      if (!existing) return null;
+      if (existing.role === "owner" && req.user.role !== "owner") return "FORBIDDEN_OWNER" as const;
+
+      const values: Record<string, unknown> = {};
+      if (b.name !== undefined) values.name = b.name;
+      if (b.role !== undefined) values.role = b.role;
+      if (b.isActive !== undefined) values.is_active = b.isActive;
+      if (b.isActive === false || (b.role !== undefined && b.role !== existing.role)) {
+        values.token_version = existing.token_version + 1;
+      }
+      if (Object.keys(values).length === 0) return "EMPTY" as const;
+
+      return trx
+        .updateTable("users")
+        .set(values)
+        .where("id", "=", targetId)
+        .returning(["id", "name", "email", "role", "is_active"])
+        .executeTakeFirstOrThrow();
+    });
+
+    if (updated === null) return reply.code(404).send({ error: "user tidak ada" });
+    if (updated === "FORBIDDEN_OWNER") return reply.code(403).send({ error: "forbidden" });
+    if (updated === "EMPTY") return reply.code(400).send({ error: "tidak ada perubahan" });
+    return reply.send(updated);
   });
 }
