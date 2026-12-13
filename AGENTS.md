@@ -46,6 +46,9 @@ pemilihan gudang di form penjualan/pembelian UI + backend, & riwayat mutasi / ka
 dashboard owner (GET /dashboard/summary + tab Dashboard owner),
 Dockerfile app, backup harian (cron 03:30, simpan 14 file), buat toko baru + owner via
 scripts/create-tenant.sh (tenant tidak bisa dibuat lewat API).
-Belum: PWA offline (Dexie).
+UI responsif mobile kasir (menu hamburger, katalog disembunyikan sampai pencarian, footer checkout
+tidak menutupi konten), toast Sonner untuk feedback transaksi/keranjang/struk, dan getar singkat
+melalui Vibration API bila browser mendukung.
+Belum: PWA offline (Dexie), sinkronisasi transaksi offline, dan job queue BullMQ.
 Logout mencabut refresh token (users.token_version, db/init/005); access token mati sendiri <= 15 menit.
 db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run).
