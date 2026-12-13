@@ -48,4 +48,6 @@ if (existsSync(webRoot)) {
   await app.register(fastifyStatic, { root: webRoot });
 }
 
+app.get("/favicon.ico", async (_req, reply) => reply.code(204).send());
+
 await app.listen({ host: "0.0.0.0", port: Number(process.env.PORT ?? 3000) });

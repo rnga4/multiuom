@@ -31,10 +31,10 @@ export async function customerRoutes(app: FastifyInstance) {
       trx
         .selectFrom("customers")
         .leftJoin("price_tiers", "price_tiers.id", "customers.price_tier_id")
-        .select(["id", "name", "phone", "credit_limit as creditLimit", "payment_term_days as paymentTermDays", "price_tiers.code as tier"])
-        .where("is_active", "=", true)
-        .where("name", "ilike", like)
-        .orderBy("name")
+        .select(["customers.id", "customers.name", "customers.phone", "customers.credit_limit as creditLimit", "customers.payment_term_days as paymentTermDays", "price_tiers.code as tier"])
+        .where("customers.is_active", "=", true)
+        .where("customers.name", "ilike", like)
+        .orderBy("customers.name")
         .limit(50)
         .execute(),
     );
