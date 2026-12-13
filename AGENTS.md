@@ -26,7 +26,7 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 - Perubahan diberikan sebagai blok heredoc kecil, satu per satu
 
 ## Status
-Selesai: schema + hardening, login, produk (list/create), shared, penjualan + void + stok
-Belum: pelanggan, pembayaran cicilan, pembelian, penyesuaian stok, logout/revoke token,
+Selesai: schema + hardening, login, produk, shared, penjualan + void, stok masuk/penyesuaian, pelanggan, cicilan piutang
+Belum: pembelian supplier + hutang, logout/revoke token,
 kasir PWA, test integrasi, Dockerfile app
 002_seed_dev.sql = data demo, hapus sebelum produksi

@@ -6,7 +6,7 @@ type Stamp = ColumnType<Date, Date | undefined, Date>;
 
 export interface SalesTables {
   warehouses: { id: Id; tenant_id: string; code: string; is_default: boolean; is_active: boolean };
-  customers: { id: Id; tenant_id: string; price_tier_id: string | null; credit_limit: Numeric; payment_term_days: number; is_active: boolean };
+  customers: { id: Id; tenant_id: string; name: string; phone: string | null; price_tier_id: string | null; credit_limit: Numeric; payment_term_days: number; is_active: boolean };
   sales: {
     id: Id;
     tenant_id: string;
@@ -55,6 +55,7 @@ export interface SalesTables {
     ref_id: string | null;
     unit_cost: Numeric | null;
     created_by: string | null;
+    note: ColumnType<string | null, string | null | undefined, string | null>;
   };
   audit_logs: { id: Id; tenant_id: string; user_id: string; action: string; entity: string; entity_id: string };
 }

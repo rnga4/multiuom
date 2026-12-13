@@ -21,11 +21,11 @@ const createBody = z.object({
 });
 const params = z.object({ id: z.string().uuid() });
 
-function fail(statusCode: number, message: string): never {
+export function fail(statusCode: number, message: string): never {
   throw Object.assign(new Error(message), { statusCode });
 }
 /** error hitungan dari package shared = salah input */
-function calc<T>(fn: () => T): T {
+export function calc<T>(fn: () => T): T {
   try {
     return fn();
   } catch (err) {
@@ -33,8 +33,8 @@ function calc<T>(fn: () => T): T {
   }
 }
 /** uang -> sen (bigint) */
-const cents = (v: string | number) => BigInt(lineTotal({ qty: 1, unitPrice: v }).replace(".", ""));
-const money = (c: bigint) => `${c / 100n}.${(c % 100n).toString().padStart(2, "0")}`;
+export const cents = (v: string | number) => BigInt(lineTotal({ qty: 1, unitPrice: v }).replace(".", ""));
+export const money = (c: bigint) => `${c / 100n}.${(c % 100n).toString().padStart(2, "0")}`;
 
 export async function salesRoutes(app: FastifyInstance) {
   app.addHook("preHandler", requireAuth);
