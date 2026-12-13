@@ -56,7 +56,8 @@ export default function App() {
   return (
     <Shell
       me={me}
-      onLogout={() => {
+      onLogout={async () => {
+        await api("/auth/logout", { method: "POST" }).catch(() => {});
         setTokens(null);
         setMe(null);
       }}

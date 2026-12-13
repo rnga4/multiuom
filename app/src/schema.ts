@@ -17,6 +17,7 @@ export interface DB extends SalesTables {
     password_hash: string;
     role: Role;
     is_active: Generated<boolean>;
+    token_version: Generated<number>;
   };
   units: { id: Id; tenant_id: string; code: string; name: string };
   price_tiers: { id: Id; tenant_id: string; code: string; name: string; is_default: boolean };

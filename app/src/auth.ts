@@ -1,5 +1,6 @@
 import argon2 from "argon2";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { sql } from "kysely";
 import { z } from "zod";
 import { tenantIdBySlug, withTenant, type Role } from "./db.js";
 
@@ -8,6 +9,7 @@ interface Claims {
   tid: string;
   role: Role;
   typ: "access" | "refresh";
+  ver: number;
 }
 
 declare module "@fastify/jwt" {
@@ -52,7 +54,7 @@ export async function authRoutes(app: FastifyInstance) {
       ? await withTenant(tid, (trx) =>
           trx
             .selectFrom("users")
-            .select(["id", "password_hash", "role"])
+            .select(["id", "password_hash", "role", "token_version"])
             .where("email", "=", email)
             .where("is_active", "=", true)
             .executeTakeFirst(),
@@ -62,7 +64,7 @@ export async function authRoutes(app: FastifyInstance) {
     const valid = await argon2.verify(user?.password_hash ?? dummyHash, password);
     if (!tid || !user || !valid) return reply.code(401).send({ error: "login gagal" });
 
-    return sign({ sub: user.id, tid, role: user.role });
+    return sign({ sub: user.id, tid, role: user.role, ver: user.token_version });
   });
 
   app.post("/auth/refresh", async (req, reply) => {
@@ -82,15 +84,27 @@ export async function authRoutes(app: FastifyInstance) {
       trx
         .selectFrom("users")
         .innerJoin("tenants", "tenants.id", "users.tenant_id")
-        .select(["users.id", "users.role"])
+        .select(["users.id", "users.role", "users.token_version"])
         .where("users.id", "=", claims.sub)
         .where("users.is_active", "=", true)
         .where("tenants.status", "in", ["trial", "active"])
         .executeTakeFirst(),
     );
-    if (!user) return reply.code(401).send({ error: "unauthorized" });
+    if (!user || user.token_version !== claims.ver) return reply.code(401).send({ error: "unauthorized" });
 
-    return sign({ sub: user.id, tid: claims.tid, role: user.role });
+    return sign({ sub: user.id, tid: claims.tid, role: user.role, ver: user.token_version });
+  });
+
+  // naikkan token_version: refresh token yang beredar (mis. dicuri) langsung mati
+  app.post("/auth/logout", { preHandler: requireAuth }, async (req) => {
+    await withTenant(req.user.tid, (trx) =>
+      trx
+        .updateTable("users")
+        .set({ token_version: sql`token_version + 1` })
+        .where("id", "=", req.user.sub)
+        .execute(),
+    );
+    return { ok: true };
   });
 
   app.get("/auth/me", { preHandler: requireAuth }, async (req) => {

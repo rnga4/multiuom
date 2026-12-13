@@ -29,10 +29,10 @@ async function harness(t: TestContext, role: "owner" | "cashier" = "owner") {
   );
   assert.ok(owner, "buat owner dulu: PW=... npm run create-user -w app -- demo <email> <nama>");
 
-  const token = app.jwt.sign({ sub: owner.id, tid, role, typ: "access" });
+  const token = app.jwt.sign({ sub: owner.id, tid, role, typ: "access", ver: 1 });
   const call = (method: "GET" | "POST", url: string, body?: object) =>
     app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(body ? { payload: body } : {}) });
-  const ownerToken = app.jwt.sign({ sub: owner.id, tid, role: "owner", typ: "access" });
+  const ownerToken = app.jwt.sign({ sub: owner.id, tid, role: "owner", typ: "access", ver: 1 });
   const asOwner = (method: "GET" | "POST", url: string) =>
     app.inject({ method, url, headers: { authorization: `Bearer ${ownerToken}` } });
   return {

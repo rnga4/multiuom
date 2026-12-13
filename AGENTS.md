@@ -37,5 +37,6 @@ pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /
 riwayat transaksi + cari nota (GET /sales), UI kasir (web/: kasir, riwayat+void+cetak, piutang+cicilan,
 pembelian+hutang, stok), pembelian supplier (POST /purchases + stok masuk + harga pokok terakhir,
 /suppliers, /payables, cicilan hutang), Dockerfile app, backup harian (cron 03:30, simpan 14 file)
-Belum: void/batal pembelian, logout/revoke token, PWA offline (Dexie), qty < 1 tanpa harga dasar
+Belum: void/batal pembelian, PWA offline (Dexie), qty < 1 tanpa harga dasar
+Logout mencabut refresh token (users.token_version, db/init/005); access token mati sendiri <= 15 menit
 db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run)
