@@ -51,7 +51,7 @@ export function Riwayat({ me }: { me: Me }) {
   const canVoid = me.role === "owner" || me.role === "admin";
 
   return (
-    <main>
+    <div className="page">
       {error && <div className="error">{error}</div>}
       <section className="left">
         <input autoFocus placeholder="Cari nomor nota atau nama pelanggan" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -129,7 +129,7 @@ export function Riwayat({ me }: { me: Me }) {
           </div>
         )}
       </section>
-    </main>
+    </div>
   );
 }
 
@@ -168,7 +168,7 @@ export function Piutang() {
   const total = rows.reduce((n, r) => n + Number(r.outstanding), 0);
 
   return (
-    <main className="single">
+    <div className="page single">
       <section className="left">
         <h3>
           Piutang <span className="muted">total {rupiah(total)}</span>
@@ -180,7 +180,7 @@ export function Piutang() {
           <PayRow key={r.saleId} r={r} onPay={pay} />
         ))}
       </section>
-    </main>
+    </div>
   );
 }
 
@@ -271,10 +271,10 @@ export function Stok({ me }: { me: Me }) {
     }
   }
 
-  if (me.role === "cashier") return <main className="single"><p className="muted">Stok hanya untuk gudang, admin, atau owner.</p></main>;
+  if (me.role === "cashier") return <div className="page single"><p className="muted">Stok hanya untuk gudang, admin, atau owner.</p></div>;
 
   return (
-    <main>
+    <div className="page">
       <section className="left">
         <h3>Stok</h3>
         {error && <div className="error">{error}</div>}
@@ -359,7 +359,7 @@ export function Stok({ me }: { me: Me }) {
           </button>
         </form>
       </section>
-    </main>
+    </div>
   );
 }
 
@@ -535,7 +535,7 @@ export function MasterProduk() {
   }
 
   return (
-    <main>
+    <div className="page">
       <section className="left">
         <h3>Daftar Produk</h3>
         <table className="list">
@@ -717,7 +717,7 @@ export function MasterProduk() {
           </button>
         </form>
       </section>
-    </main>
+    </div>
   );
 }
 

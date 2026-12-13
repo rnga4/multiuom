@@ -90,7 +90,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   return (
     <div className="app">
       <header>
-        <strong>Kasir</strong>
+        <strong>{tabs.find(([id]) => id === tab)?.[1] ?? "Kasir"}</strong>
         <nav>
           {tabs.map(([id, label]) => (
             <button key={id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>
