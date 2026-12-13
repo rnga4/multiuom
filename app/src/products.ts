@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { sql } from "kysely";
 import { z } from "zod";
 import { requireAuth } from "./auth.js";
 import { withTenant } from "./db.js";
@@ -7,6 +8,7 @@ const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).max(100000).default(0),
+  sort: z.enum(["name", "popular"]).default("name"),
 });
 
 const code = z.string().trim().min(1).max(20);
@@ -89,16 +91,24 @@ export async function productRoutes(app: FastifyInstance) {
   app.get("/products", async (req, reply) => {
     const query = listQuery.safeParse(req.query);
     if (!query.success) return reply.code(400).send({ error: "input tidak valid" });
-    const { q, limit, offset } = query.data;
+    const { q, limit, offset, sort } = query.data;
     const canSeeCost = req.user.role === "owner" || req.user.role === "admin";
 
     return withTenant(req.user.tid, async (trx) => {
+      // terlaris = paling sering muncul di nota selesai 30 hari terakhir
+      const popularity = sql<number>`coalesce((
+        select count(distinct si.sale_id) from sale_items si
+        join sales s on s.id = si.sale_id
+        where si.product_id = products.id and s.status = 'completed' and s.sold_at >= now() - interval '30 days'
+      ), 0)`;
       let select = trx
         .selectFrom("products")
         .innerJoin("units", "units.id", "products.base_unit_id")
         .select(["products.id", "products.sku", "products.name", "products.cost_price", "units.code as baseUnit"])
         .where("products.is_active", "=", true)
-        .orderBy("products.name")
+        .$call((qb) =>
+          sort === "popular" ? qb.orderBy(popularity, (ob) => ob.desc()).orderBy("products.name") : qb.orderBy("products.name"),
+        )
         .limit(limit)
         .offset(offset);
 

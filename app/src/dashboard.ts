@@ -110,6 +110,93 @@ export async function dashboardRoutes(app: FastifyInstance) {
         limit 5
       `.execute(trx);
 
+      // omzet 14 hari terakhir (zona Jakarta), hari tanpa transaksi diisi 0
+      const dailyRes = await sql<{ day: string; total: string; count: string }>`
+        with days as (
+          select generate_series(
+            (now() at time zone 'Asia/Jakarta')::date - 13,
+            (now() at time zone 'Asia/Jakarta')::date,
+            interval '1 day'
+          )::date as d
+        )
+        select
+          days.d::text as "day",
+          coalesce(sum(s.total), 0)::text as "total",
+          count(s.id)::text as "count"
+        from days
+        left join sales s
+          on s.status = 'completed'
+         and (s.sold_at at time zone 'Asia/Jakarta')::date = days.d
+        group by days.d
+        order by days.d
+      `.execute(trx);
+
+      // 5 produk dengan omzet terbesar dalam 30 hari (nota void tidak dihitung)
+      const topProductsRes = await sql<{
+        id: string;
+        sku: string;
+        name: string;
+        baseUnit: string;
+        qtyBase: string;
+        revenue: string;
+      }>`
+        select
+          p.id,
+          p.sku,
+          p.name,
+          u.code as "baseUnit",
+          sum(si.qty_base)::text as "qtyBase",
+          sum(si.line_total)::text as "revenue"
+        from sale_items si
+        join sales s on s.id = si.sale_id
+        join products p on p.id = si.product_id
+        join units u on u.id = p.base_unit_id
+        where s.status = 'completed'
+          and s.sold_at >= now() - interval '30 days'
+        group by p.id, p.sku, p.name, u.code
+        order by sum(si.line_total) desc
+        limit 5
+      `.execute(trx);
+
+      // piutang & hutang yang sudah lewat jatuh tempo
+      const overdueRecRes = await sql<{ total: string; count: string }>`
+        select
+          coalesce(sum(outstanding), 0)::text as "total",
+          count(*)::text as "count"
+        from v_receivables
+        where due_date < (now() at time zone 'Asia/Jakarta')::date
+      `.execute(trx);
+
+      const overdueRecItemsRes = await sql<{
+        saleId: string;
+        invoiceNo: string;
+        customer: string | null;
+        dueDate: string;
+        outstanding: string;
+        daysLate: number;
+      }>`
+        select
+          r.sale_id as "saleId",
+          r.invoice_no as "invoiceNo",
+          c.name as "customer",
+          r.due_date::text as "dueDate",
+          r.outstanding::text as "outstanding",
+          ((now() at time zone 'Asia/Jakarta')::date - r.due_date) as "daysLate"
+        from v_receivables r
+        left join customers c on c.id = r.customer_id
+        where r.due_date < (now() at time zone 'Asia/Jakarta')::date
+        order by r.due_date asc
+        limit 5
+      `.execute(trx);
+
+      const overduePayRes = await sql<{ total: string; count: string }>`
+        select
+          coalesce(sum(outstanding), 0)::text as "total",
+          count(*)::text as "count"
+        from v_payables
+        where due_date < (now() at time zone 'Asia/Jakarta')::date
+      `.execute(trx);
+
       const s = salesRes.rows[0] ?? { todayTotal: "0", todayCount: "0", monthTotal: "0", monthCount: "0" };
       const pu = purchasesRes.rows[0] ?? { monthTotal: "0", monthCount: "0" };
       const rc = recRes.rows[0] ?? { totalOutstanding: "0", count: "0" };
@@ -120,6 +207,8 @@ export async function dashboardRoutes(app: FastifyInstance) {
         activeProducts: "0",
         activeWarehouses: "0",
       };
+      const orc = overdueRecRes.rows[0] ?? { total: "0", count: "0" };
+      const opy = overduePayRes.rows[0] ?? { total: "0", count: "0" };
 
       return {
         salesToday: { total: s.todayTotal, count: Number(s.todayCount) },
@@ -135,6 +224,12 @@ export async function dashboardRoutes(app: FastifyInstance) {
         },
         lowStockItems: lowStockRes.rows,
         recentSales: recentSalesRes.rows,
+        salesDaily: dailyRes.rows.map((r) => ({ day: r.day, total: r.total, count: Number(r.count) })),
+        topProducts30d: topProductsRes.rows,
+        overdue: {
+          receivables: { total: orc.total, count: Number(orc.count), items: overdueRecItemsRes.rows },
+          payables: { total: opy.total, count: Number(opy.count) },
+        },
       };
     });
   });
