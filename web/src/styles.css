@@ -331,16 +331,16 @@ button.pay:hover:not(:disabled) {
 
 .products {
   display: grid;
-  gap: 0.65rem;
+  gap: 0.4rem;
 }
 
 .product {
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 0.7rem 0.8rem;
+  padding: 0.48rem 0.65rem;
   background: var(--surface-subtle);
   display: grid;
-  gap: 0.55rem;
+  gap: 0.35rem;
 }
 
 .pname {
@@ -348,30 +348,37 @@ button.pay:hover:not(:disabled) {
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: 0.25rem 0.75rem;
+  gap: 0.2rem 0.6rem;
+}
+
+.pname > b {
+  font-size: 0.9rem;
+  line-height: 1.25;
 }
 
 .pname > small {
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 0.75rem;
+  line-height: 1.2;
 }
 
 .units {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
+  gap: 0.32rem;
 }
 
 .units > button {
-  min-height: 44px;
+  min-height: 34px;
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.45rem 0.75rem;
+  gap: 0.3rem;
+  padding: 0.28rem 0.55rem;
+  font-size: 0.82rem;
 }
 
 .units > button > span {
-  font-size: 0.82rem;
+  font-size: 0.76rem;
   color: var(--muted);
 }
 
