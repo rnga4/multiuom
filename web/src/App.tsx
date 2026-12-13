@@ -290,7 +290,7 @@ function Kasir() {
 
       <main>
         <section className="left">
-          <input autoFocus placeholder="Cari produk (nama atau SKU)" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input autoFocus placeholder="Cari produk (nama, SKU, atau barcode)" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="products">
             {products.map((p) => (
               <div className="product" key={p.id}>

@@ -328,3 +328,79 @@ button.pay:hover:not(:disabled) {
     gap: 1rem;
   }
 }
+
+.products {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.product {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.7rem 0.8rem;
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 0.55rem;
+}
+
+.pname {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+}
+
+.pname > small {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.units {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.units > button {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.75rem;
+}
+
+.units > button > span {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+@media (max-width: 900px) {
+  input,
+  select {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  button {
+    min-height: 44px;
+  }
+
+  .units {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .units > button {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  button.pay {
+    position: sticky;
+    bottom: 0.65rem;
+    z-index: 8;
+    min-height: 48px;
+    box-shadow: 0 4px 12px rgba(15, 92, 76, 0.25);
+  }
+}
