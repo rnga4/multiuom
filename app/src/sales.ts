@@ -348,15 +348,15 @@ export async function salesRoutes(app: FastifyInstance) {
     }
     return withTenant(req.user.tid, async (trx) => {
       const { rows } = q
-        ? await sql<{ sku: string; name: string; qtyBase: string; unit: string }>`
-            select p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
+        ? await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string }>`
+            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
             from products p
             join units u on u.id = p.base_unit_id
             left join stock_movements m on m.product_id = p.id and m.warehouse_id = ${q}::uuid
             where p.is_active and p.track_stock
             group by p.id, u.code order by p.name`.execute(trx)
-        : await sql<{ sku: string; name: string; qtyBase: string; unit: string }>`
-            select p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
+        : await sql<{ productId: string; sku: string; name: string; qtyBase: string; unit: string }>`
+            select p.id as "productId", p.sku, p.name, coalesce(sum(m.quantity_base), 0)::text as "qtyBase", u.code as unit
             from products p
             join units u on u.id = p.base_unit_id
             left join stock_movements m on m.product_id = p.id

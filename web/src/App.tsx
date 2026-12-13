@@ -41,6 +41,18 @@ function lineAt(unit: ProductUnit, qty: string, tier: string): string | null {
   }
 }
 
+/** "stok 120 kg ≈ 3 sak" / "Habis" */
+function stockText(p: Product, stock: number | undefined): string {
+  if (stock === undefined) return `dasar ${p.baseUnit}`;
+  if (stock <= 0) return "Habis";
+  const fmt = (n: number, d: number) => n.toLocaleString("id-ID", { maximumFractionDigits: d });
+  const big = p.units
+    .filter((u) => Number(u.conversion) > 1)
+    .sort((x, y) => Number(y.conversion) - Number(x.conversion))
+    .find((u) => stock >= Number(u.conversion));
+  return `stok ${fmt(stock, 4)} ${p.baseUnit}` + (big ? ` ≈ ${fmt(stock / Number(big.conversion), 1)} ${big.unit}` : "");
+}
+
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [ready, setReady] = useState(false);
@@ -210,7 +222,6 @@ function Kasir({ active }: { active: boolean }) {
   const [warehouses, setWarehouses] = useState<{ id: string; code: string; name: string; isDefault: boolean; isActive: boolean }[]>([]);
   const [saleWarehouseId, setSaleWarehouseId] = useState("");
   const [stockByProduct, setStockByProduct] = useState<Record<string, number>>({});
-  const [salesCountByProduct, setSalesCountByProduct] = useState<Record<string, number>>({});
   const [undoCart, setUndoCart] = useState<CartLine[] | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [tiers, setTiers] = useState<Tier[]>([]);
@@ -239,24 +250,6 @@ function Kasir({ active }: { active: boolean }) {
         setWarehouses(active);
         const def = active.find((w) => w.isDefault) ?? active[0];
         if (def) setSaleWarehouseId((prev) => prev || def.id);
-      })
-      .catch(() => {});
-    api<{ id: string; status?: string }[]>("/sales?limit=100")
-      .then(async (sales) => {
-        const validSales = sales.filter((s) => s.status !== "void").slice(0, 40);
-        const details = await Promise.all(
-          validSales.map((s) =>
-            api<{ items?: { productId?: string; qty?: string | number }[] }>(`/sales/${s.id}`).catch(() => null),
-          ),
-        );
-        const freq: Record<string, number> = {};
-        for (const d of details) {
-          for (const it of d?.items ?? []) {
-            if (!it.productId) continue;
-            freq[it.productId] = (freq[it.productId] ?? 0) + (Number(it.qty) || 1);
-          }
-        }
-        setSalesCountByProduct(freq);
       })
       .catch(() => {});
   }, []);
@@ -288,7 +281,7 @@ function Kasir({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return;
     const t = setTimeout(() => {
-      api<Product[]>(`/products?limit=50&q=${encodeURIComponent(q)}`)
+      api<Product[]>(`/products?limit=50&sort=popular&q=${encodeURIComponent(q)}`)
         .then(setProducts)
         .catch((err) => setError((err as Error).message));
     }, 200);
@@ -434,7 +427,6 @@ function Kasir({ active }: { active: boolean }) {
 
   const [copiedReceipt, setCopiedReceipt] = useState(false);
   const [showAllProducts, setShowAllProducts] = useState(false);
-  const [expandedProductId, setExpandedProductId] = useState<string | null>(null);
   const grand = Number(totals?.total ?? 0);
   const paid = payment === "" ? grand : Number(payment);
   const nonCashOver = method !== "cash" && paid > grand;
@@ -466,7 +458,7 @@ function Kasir({ active }: { active: boolean }) {
           {!q.trim() && products.length > 10 && (
             <div className="catalog-meta">
               <span>
-                Menampilkan {showAllProducts ? products.length : 10} dari {products.length} produk (terlaris)
+                Menampilkan {showAllProducts ? products.length : 10} dari {products.length} produk (terlaris 30 hari)
               </span>
               <button type="button" className="link-btn" onClick={() => setShowAllProducts((v) => !v)}>
                 {showAllProducts ? "Top 10 terlaris" : `Tampilkan semua (${products.length})`}
@@ -474,51 +466,28 @@ function Kasir({ active }: { active: boolean }) {
             </div>
           )}
           <div className="products">
-            {(() => {
-              const ranked = [...products].sort((a, b) => {
-                const diff = (salesCountByProduct[b.id] ?? 0) - (salesCountByProduct[a.id] ?? 0);
-                return diff !== 0 ? diff : 0;
-              });
-              return (q.trim() || showAllProducts ? ranked : ranked.slice(0, 10));
-            })().map((p) => {
-              const open = expandedProductId === p.id;
+            {(q.trim() || showAllProducts ? products : products.slice(0, 10)).map((p) => {
+              const price = (u: ProductUnit) => priceAt(u, "1", tier);
+              const main = p.units.find((u) => u.isDefaultSale && price(u)) ?? p.units.find((u) => price(u));
+              const stock = stockByProduct[p.id];
+              const out = typeof stock === "number" && stock <= 0;
+              const others = p.units.filter((u) => u.id !== main?.id);
               return (
-                <div className={open ? "product open" : "product"} key={p.id}>
-                  <div
-                    className="pname clickable"
-                    role="button"
-                    tabIndex={0}
-                    aria-expanded={open}
-                    onClick={() => setExpandedProductId((cur) => (cur === p.id ? null : p.id))}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setExpandedProductId((cur) => (cur === p.id ? null : p.id));
-                      }
-                    }}
-                  >
-                    <b>{p.name}</b>
-                    <small>
-                      {p.sku} · dasar {p.baseUnit} · stok {stockByProduct[p.id] ?? 0} {p.baseUnit} · {open ? "tutup" : `${p.units.length} satuan`}
+                <div className={out ? "pcard is-out" : "pcard"} key={p.id}>
+                  <button type="button" className="pcard-main" disabled={!main} onClick={() => main && add(p, main)}>
+                    <span className="pcard-name">{p.name}</span>
+                    <span className="pcard-price">{main ? `${rupiah(price(main)!)} / ${main.unit}` : "harga belum di-set"}</span>
+                    <small className="pcard-meta">
+                      {p.sku} · {stockText(p, stock)}
                     </small>
-                  </div>
-                  {open && (
-                    <div className="units">
-                      {p.units.map((u) => {
-                        const price = priceAt(u, "1", tier);
-                        return (
-                          <button
-                            key={u.id}
-                            disabled={!price}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              add(p, u);
-                            }}
-                          >
-                            + {u.unit} <span>{price ? rupiah(price) : "harga belum di-set"}</span>
-                          </button>
-                        );
-                      })}
+                  </button>
+                  {others.length > 0 && (
+                    <div className="pcard-units">
+                      {others.map((u) => (
+                        <button type="button" key={u.id} disabled={!price(u)} onClick={() => add(p, u)}>
+                          + {u.unit} <span>{price(u) ? rupiah(price(u)!) : "—"}</span>
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
