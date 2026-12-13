@@ -970,9 +970,22 @@ export function MasterPelanggan() {
     creditLimit: 0,
     paymentTermDays: 0,
   });
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState<CustomerForm>({
+    name: "",
+    phone: "",
+    tier: "",
+    creditLimit: 0,
+    paymentTermDays: 0,
+  });
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
+
+  async function refreshCustomers() {
+    const c = await api<Customer[]>("/customers");
+    setCustomers(c);
+  }
 
   useEffect(() => {
     Promise.all([
@@ -988,6 +1001,45 @@ export function MasterPelanggan() {
 
   function setFormField<K extends keyof CustomerForm>(key: K, value: CustomerForm[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function startEdit(c: Customer) {
+    setError("");
+    setInfo("");
+    setEditingId(c.id);
+    setEditForm({
+      name: c.name,
+      phone: c.phone ?? "",
+      tier: c.tier ?? "",
+      creditLimit: Number(c.creditLimit) || 0,
+      paymentTermDays: c.paymentTermDays,
+    });
+  }
+
+  async function saveEdit(e: FormEvent, id: string) {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await api(`/customers/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editForm.name,
+          phone: editForm.phone.trim() ? editForm.phone.trim() : null,
+          tier: editForm.tier,
+          creditLimit: editForm.creditLimit,
+          paymentTermDays: editForm.paymentTermDays,
+        }),
+      });
+      setEditingId(null);
+      setInfo("Pelanggan diperbarui.");
+      await refreshCustomers();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(e: FormEvent) {
@@ -1008,8 +1060,7 @@ export function MasterPelanggan() {
       });
       setInfo("Pelanggan tersimpan.");
       setForm({ name: "", phone: "", tier: "", creditLimit: 0, paymentTermDays: 0 });
-      const c = await api<Customer[]>("/customers");
-      setCustomers(c);
+      await refreshCustomers();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -1018,7 +1069,7 @@ export function MasterPelanggan() {
   }
 
   return (
-    <main>
+    <div className="page">
       {error && <div className="error">{error}</div>}
       {info && <p className="muted">{info}</p>}
 
@@ -1032,17 +1083,76 @@ export function MasterPelanggan() {
               <th>Tingkat</th>
               <th className="num">Limit Piutang</th>
               <th className="num">Tempo (hari)</th>
+              <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
             {customers.map((c) => (
-              <tr key={c.id}>
-                <td>{c.name}</td>
-                <td>{c.phone ?? "—"}</td>
-                <td>{c.tier ?? "—"}</td>
-                <td className="num">{rupiah(c.creditLimit)}</td>
-                <td className="num">{c.paymentTermDays}</td>
-              </tr>
+              editingId === c.id ? (
+                <tr key={c.id}>
+                  <td colSpan={6}>
+                    <form className="form" onSubmit={(e) => saveEdit(e, c.id)}>
+                      <label>
+                        Nama
+                        <input value={editForm.name} onChange={(e) => setEditForm((p) => ({ ...p, name: e.target.value }))} required />
+                      </label>
+                      <label>
+                        Telepon
+                        <input value={editForm.phone} onChange={(e) => setEditForm((p) => ({ ...p, phone: e.target.value }))} />
+                      </label>
+                      <label>
+                        Tingkat Harga
+                        <select value={editForm.tier} onChange={(e) => setEditForm((p) => ({ ...p, tier: e.target.value }))} required>
+                          <option value="">— pilih —</option>
+                          {tiers.map((t) => (
+                            <option key={t.code} value={t.code}>{t.code} · {t.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Limit Piutang (Rp)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={String(editForm.creditLimit)}
+                          onChange={(e) => setEditForm((p) => ({ ...p, creditLimit: Number(e.target.value) || 0 }))}
+                        />
+                      </label>
+                      <label>
+                        Jatuh Tempo (hari)
+                        <input
+                          type="number"
+                          min="0"
+                          value={String(editForm.paymentTermDays)}
+                          onChange={(e) => setEditForm((p) => ({ ...p, paymentTermDays: Number(e.target.value) || 0 }))}
+                        />
+                      </label>
+                      <div>
+                        <button type="submit" className="on" disabled={busy || !editForm.name || !editForm.tier}>
+                          Simpan
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => setEditingId(null)}>
+                          Batal
+                        </button>
+                      </div>
+                    </form>
+                  </td>
+                </tr>
+              ) : (
+                <tr key={c.id}>
+                  <td>{c.name}</td>
+                  <td>{c.phone ?? "—"}</td>
+                  <td>{c.tier ?? "—"}</td>
+                  <td className="num">{rupiah(c.creditLimit)}</td>
+                  <td className="num">{c.paymentTermDays}</td>
+                  <td>
+                    <button type="button" disabled={busy} onClick={() => startEdit(c)}>
+                      Edit
+                    </button>
+                  </td>
+                </tr>
+              )
             ))}
           </tbody>
         </table>
@@ -1093,7 +1203,7 @@ export function MasterPelanggan() {
           </button>
         </form>
       </section>
-    </main>
+    </div>
   );
 }
 
@@ -1109,18 +1219,70 @@ export function MasterUser() {
     password: "",
     role: "cashier",
   });
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editRole, setEditRole] = useState<UserForm["role"]>("cashier");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
 
+  async function refreshUsers() {
+    const u = await api<User[]>("/users");
+    setUsers(u);
+  }
+
   useEffect(() => {
-    api<User[]>("/users")
-      .then(setUsers)
-      .catch((err) => setError((err as Error).message));
+    refreshUsers().catch((err) => setError((err as Error).message));
   }, []);
 
   function setFormField<K extends keyof UserForm>(key: K, value: UserForm[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function startEdit(u: User) {
+    setError("");
+    setInfo("");
+    setEditingId(u.id);
+    setEditName(u.name);
+    setEditRole(u.role);
+  }
+
+  async function saveUser(e: FormEvent, id: string) {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await api(`/users/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: editName, role: editRole }),
+      });
+      setEditingId(null);
+      setInfo("Akun diperbarui.");
+      await refreshUsers();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleActive(u: User) {
+    setError("");
+    setInfo("");
+    setBusy(true);
+    try {
+      await api(`/users/${u.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !u.is_active }),
+      });
+      setInfo(!u.is_active ? "Akun diaktifkan." : "Akun dinonaktifkan.");
+      await refreshUsers();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(e: FormEvent) {
@@ -1135,8 +1297,7 @@ export function MasterUser() {
       });
       setInfo("Akun tersimpan.");
       setForm({ email: "", name: "", password: "", role: "cashier" });
-      const u = await api<User[]>("/users");
-      setUsers(u);
+      await refreshUsers();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -1145,7 +1306,7 @@ export function MasterUser() {
   }
 
   return (
-    <main>
+    <div className="page">
       {error && <div className="error">{error}</div>}
       {info && <p className="muted">{info}</p>}
 
@@ -1158,16 +1319,55 @@ export function MasterUser() {
               <th>Email</th>
               <th>Role</th>
               <th>Aktif</th>
+              <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
             {users.map((u) => (
-              <tr key={u.id}>
-                <td>{u.name}</td>
-                <td>{u.email}</td>
-                <td>{u.role}</td>
-                <td>{u.is_active ? "Ya" : "Tidak"}</td>
-              </tr>
+              editingId === u.id ? (
+                <tr key={u.id}>
+                  <td colSpan={5}>
+                    <form className="form" onSubmit={(e) => saveUser(e, u.id)}>
+                      <label>
+                        Nama
+                        <input value={editName} onChange={(e) => setEditName(e.target.value)} required />
+                      </label>
+                      <label>
+                        Role
+                        <select value={editRole} onChange={(e) => setEditRole(e.target.value as UserForm["role"])}>
+                          <option value="cashier">Kasir</option>
+                          <option value="warehouse">Gudang</option>
+                          <option value="admin">Admin</option>
+                          <option value="owner">Owner</option>
+                        </select>
+                      </label>
+                      <div>
+                        <button type="submit" className="on" disabled={busy || !editName}>
+                          Simpan
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => setEditingId(null)}>
+                          Batal
+                        </button>
+                      </div>
+                    </form>
+                  </td>
+                </tr>
+              ) : (
+                <tr key={u.id}>
+                  <td>{u.name}</td>
+                  <td>{u.email}</td>
+                  <td>{u.role}</td>
+                  <td>{u.is_active ? "Ya" : "Tidak"}</td>
+                  <td>
+                    <button type="button" disabled={busy} onClick={() => startEdit(u)}>
+                      Edit
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => toggleActive(u)}>
+                      {u.is_active ? "Nonaktifkan" : "Aktifkan"}
+                    </button>
+                  </td>
+                </tr>
+              )
             ))}
           </tbody>
         </table>
@@ -1202,7 +1402,7 @@ export function MasterUser() {
           </button>
         </form>
       </section>
-    </main>
+    </div>
   );
 }
 
