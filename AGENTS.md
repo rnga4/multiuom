@@ -23,7 +23,7 @@ Baca juga: docs/prd.md, docs/erd.md, db/init/*.sql
 
 ## Aturan wajib
 - Query data toko hanya lewat withTenant(); app konek sebagai app_user
-- Harga, konversi, total dihitung server dari DB; pakai package shared
+- Harga, konversi, total dihitung server dari DB; pakai package shared (qty < 1 pakai harga min_qty 1)
 - Uang/qty: string desimal atau bigint, bukan float
 - Transaksi tidak dihapus: void + void_reversal; stock_movements append-only
 - db/init hanya jalan saat volume kosong. Perubahan schema = file baru bernomor,
@@ -37,6 +37,6 @@ pelanggan, cicilan piutang, user (owner/admin/kasir/gudang), ubah harga (PATCH /
 riwayat transaksi + cari nota (GET /sales), UI kasir (web/: kasir, riwayat+void+cetak, piutang+cicilan,
 pembelian+hutang, stok), pembelian supplier (POST /purchases + stok masuk + harga pokok terakhir,
 /suppliers, /payables, cicilan hutang, void pembelian), Dockerfile app, backup harian (cron 03:30, simpan 14 file)
-Belum: PWA offline (Dexie), qty < 1 tanpa harga dasar
+Belum: PWA offline (Dexie), onboarding toko baru (belum ada endpoint/script buat tenant)
 Logout mencabut refresh token (users.token_version, db/init/005); access token mati sendiri <= 15 menit
 db/seed/dev.sql = data demo, jalankan manual ke DB dev saja (tidak auto-run)

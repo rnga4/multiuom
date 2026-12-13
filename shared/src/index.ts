@@ -45,14 +45,20 @@ export interface TierPrice {
  */
 export function pickPrice(prices: readonly TierPrice[], qty: Decimal, tier: string, fallbackTier = "ECER"): string | null {
   const wanted = parse(qty, QTY);
+  const one = 10n ** BigInt(QTY);
   for (const name of [tier, fallbackTier]) {
     let best: { min: bigint; price: bigint } | undefined;
+    let lowest: { min: bigint; price: bigint } | undefined;
     for (const p of prices) {
       if (p.tier !== name) continue;
       const min = parse(p.minQty, QTY);
-      if (min <= wanted && (!best || min > best.min)) best = { min, price: parse(p.price, MONEY) };
+      const price = parse(p.price, MONEY);
+      if (!lowest || min < lowest.min) lowest = { min, price };
+      if (min <= wanted && (!best || min > best.min)) best = { min, price };
     }
     if (best) return format(best.price, MONEY);
+    // qty di bawah 1 (mis. 0,5 kg) tetap pakai harga dasar min_qty 1
+    if (wanted < one && lowest?.min === one) return format(lowest.price, MONEY);
   }
   return null;
 }

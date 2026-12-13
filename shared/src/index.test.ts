@@ -18,6 +18,9 @@ test("harga bertingkat", () => {
   assert.equal(pickPrice(prices, 19, "GROSIR"), "62000.00");
   assert.equal(pickPrice(prices, 20, "GROSIR"), "60000.00");
   assert.equal(pickPrice(prices, 5, "KONTRAKTOR"), "65000.00");
+  assert.equal(pickPrice(prices, "0.5", "ECER"), "65000.00", "qty di bawah 1 pakai harga dasar");
+  assert.equal(pickPrice(prices, "0.5", "GROSIR"), "62000.00");
+  assert.equal(pickPrice([{ tier: "GROSIR", minQty: "20", price: "60000.00" }], "0.5", "GROSIR"), null, "tanpa harga min 1 jangan pakai harga grosir");
   assert.equal(pickPrice([], 1, "ECER"), null);
 });
 
