@@ -76,4 +76,96 @@ export async function inventoryRoutes(app: FastifyInstance) {
     });
     return reply.code(201).send(result);
   });
+
+  app.get("/stock/movements", async (req, reply) => {
+    const q = (req.query ?? {}) as {
+      productId?: string;
+      warehouseId?: string;
+      type?: string;
+      limit?: string;
+    };
+    const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 300);
+
+    let productId: string | undefined;
+    if (q.productId) {
+      const parsed = z.string().uuid().safeParse(q.productId);
+      if (!parsed.success) return reply.code(400).send({ error: "productId tidak valid" });
+      productId = parsed.data;
+    }
+
+    let warehouseId: string | undefined;
+    if (q.warehouseId) {
+      const parsed = z.string().uuid().safeParse(q.warehouseId);
+      if (!parsed.success) return reply.code(400).send({ error: "warehouseId tidak valid" });
+      warehouseId = parsed.data;
+    }
+
+    const movementSchema = z.enum([
+      "opening",
+      "purchase_in",
+      "sale_out",
+      "return_in",
+      "return_out",
+      "transfer_in",
+      "transfer_out",
+      "adjustment",
+      "opname",
+      "void_reversal",
+    ]);
+    const parsedType = q.type ? movementSchema.safeParse(q.type) : null;
+    const movementType = parsedType?.success ? parsedType.data : undefined;
+
+    type MovementRow = {
+      id: string;
+      productId: string;
+      sku: string;
+      productName: string;
+      baseUnit: string;
+      warehouseId: string;
+      warehouseCode: string;
+      warehouseName: string;
+      qtyBase: string;
+      movementType: string;
+      refType: string | null;
+      refId: string | null;
+      note: string | null;
+      occurredAt: Date | string;
+    };
+
+    const rows = await withTenant(req.user.tid, async (trx) => {
+      const prodFilter = productId ? sql`and sm.product_id = ${productId}::uuid` : sql``;
+      const whFilter = warehouseId ? sql`and sm.warehouse_id = ${warehouseId}::uuid` : sql``;
+      const typeFilter = movementType ? sql`and sm.movement_type = ${movementType}` : sql``;
+
+      const res = await sql<MovementRow>`
+        select
+          sm.id,
+          sm.product_id as "productId",
+          p.sku,
+          p.name as "productName",
+          p.base_unit as "baseUnit",
+          sm.warehouse_id as "warehouseId",
+          w.code as "warehouseCode",
+          w.name as "warehouseName",
+          sm.quantity_base::text as "qtyBase",
+          sm.movement_type as "movementType",
+          sm.ref_type as "refType",
+          sm.ref_id as "refId",
+          sm.note,
+          sm.occurred_at as "occurredAt"
+        from stock_movements sm
+        join products p on p.id = sm.product_id
+        join warehouses w on w.id = sm.warehouse_id
+        where true
+          ${prodFilter}
+          ${whFilter}
+          ${typeFilter}
+        order by sm.occurred_at desc
+        limit ${limit}
+      `.execute(trx);
+      return res.rows;
+    });
+
+    return rows;
+  });
 }

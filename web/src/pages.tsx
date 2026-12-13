@@ -262,6 +262,36 @@ function formatConvertedQty(qtyBaseStr: string, product?: Product): string | nul
   return `${converted.toLocaleString("id-ID", { maximumFractionDigits: 2 })} ${altUnit.unit}`;
 }
 
+type StockMovementRow = {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  baseUnit: string;
+  warehouseId: string;
+  warehouseCode: string;
+  warehouseName: string;
+  qtyBase: string;
+  movementType: string;
+  refType: string | null;
+  refId: string | null;
+  note: string | null;
+  occurredAt: string;
+};
+
+const MOVEMENT_LABELS: Record<string, string> = {
+  opening: "Stok Awal",
+  purchase_in: "Pembelian",
+  sale_out: "Penjualan",
+  return_in: "Retur Masuk",
+  return_out: "Retur Keluar",
+  transfer_in: "Transfer Masuk",
+  transfer_out: "Transfer Keluar",
+  adjustment: "Penyesuaian",
+  opname: "Opname",
+  void_reversal: "Void / Batal",
+};
+
 export function Stok({ me }: { me: Me }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
@@ -280,6 +310,10 @@ export function Stok({ me }: { me: Me }) {
   const [tfUnitId, setTfUnitId] = useState("");
   const [tfQty, setTfQty] = useState("");
   const [tfNote, setTfNote] = useState("");
+  const [movements, setMovements] = useState<StockMovementRow[]>([]);
+  const [movProductId, setMovProductId] = useState("");
+  const [movWarehouseId, setMovWarehouseId] = useState("");
+  const [movType, setMovType] = useState("");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -298,6 +332,20 @@ export function Stok({ me }: { me: Me }) {
       .catch((err) => setError((err as Error).message));
   }
 
+  function loadMovements(
+    prodId = movProductId,
+    whId = movWarehouseId,
+    mType = movType,
+  ) {
+    const params = new URLSearchParams({ limit: "80" });
+    if (prodId) params.set("productId", prodId);
+    if (whId) params.set("warehouseId", whId);
+    if (mType) params.set("type", mType);
+    api<StockMovementRow[]>(`/stock/movements?${params.toString()}`)
+      .then(setMovements)
+      .catch((err) => setError((err as Error).message));
+  }
+
   function load(whFilter = warehouseId) {
     const stockUrl = whFilter ? `/stock?warehouseId=${encodeURIComponent(whFilter)}` : "/stock";
     Promise.all([api<Product[]>("/products?limit=100"), api<StockRow[]>(stockUrl)])
@@ -309,6 +357,9 @@ export function Stok({ me }: { me: Me }) {
   }
   useEffect(() => {
     loadWarehouses();
+  }, []);
+  useEffect(() => {
+    loadMovements();
   }, []);
   useEffect(() => {
     load(warehouseId);
@@ -361,6 +412,7 @@ export function Stok({ me }: { me: Me }) {
       setQty("");
       setNote("");
       load();
+      loadMovements();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -433,6 +485,94 @@ export function Stok({ me }: { me: Me }) {
                   </td>
                 </tr>
               ))}
+          </tbody>
+        </table>
+
+        <h3 style={{ marginTop: 24 }}>Riwayat Mutasi / Kartu Stok</h3>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          <select
+            value={movProductId}
+            onChange={(e) => {
+              const nextProd = e.target.value;
+              setMovProductId(nextProd);
+              loadMovements(nextProd, movWarehouseId, movType);
+            }}
+          >
+            <option value="">Semua Produk</option>
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.sku} — {p.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={movWarehouseId}
+            onChange={(e) => {
+              const nextWh = e.target.value;
+              setMovWarehouseId(nextWh);
+              loadMovements(movProductId, nextWh, movType);
+            }}
+          >
+            <option value="">Semua Gudang</option>
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.code} — {w.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={movType}
+            onChange={(e) => {
+              const nextType = e.target.value;
+              setMovType(nextType);
+              loadMovements(movProductId, movWarehouseId, nextType);
+            }}
+          >
+            <option value="">Semua Jenis</option>
+            {Object.entries(MOVEMENT_LABELS).map(([k, lbl]) => (
+              <option key={k} value={k}>
+                {lbl}
+              </option>
+            ))}
+          </select>
+          <button type="button" onClick={() => loadMovements()}>
+            Muat Ulang
+          </button>
+        </div>
+
+        <table className="list">
+          <thead>
+            <tr>
+              <th>Waktu</th>
+              <th>Gudang</th>
+              <th>Produk</th>
+              <th>Jenis</th>
+              <th>Perubahan</th>
+              <th>Catatan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {movements.map((m) => {
+              const num = Number(m.qtyBase);
+              const signedStr = `${num > 0 ? "+" : ""}${num.toLocaleString("id-ID", { maximumFractionDigits: 4 })} ${m.baseUnit}`;
+              return (
+                <tr key={m.id}>
+                  <td className="muted">
+                    {new Date(m.occurredAt).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" })}
+                  </td>
+                  <td><b>{m.warehouseCode}</b></td>
+                  <td>{m.sku} — {m.productName}</td>
+                  <td>{MOVEMENT_LABELS[m.movementType] ?? m.movementType}</td>
+                  <td><b>{signedStr}</b></td>
+                  <td className="muted">{m.note || (m.refType ? `${m.refType}` : "—")}</td>
+                </tr>
+              );
+            })}
+            {movements.length === 0 && (
+              <tr>
+                <td colSpan={6} className="muted">Belum ada data mutasi stok.</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </section>
