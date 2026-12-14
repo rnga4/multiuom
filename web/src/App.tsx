@@ -3,6 +3,7 @@ import { cartTotal, lineTotal, pickPrice, toBaseQty } from "@multi-uom/shared";
 import { api, hasToken, setTokens } from "./api";
 import { getReceiptPaperWidth, printReceipt, saveReceiptPaperWidth, type ReceiptPaperWidth } from "./printing";
 import { ReceiptPrintBrand, ReceiptPrintFooter } from "./receipt-print";
+import { openReceiptTab, showReceiptTab, type SaleReceipt } from "./receipt-window";
 import { readSessionDraft, saveSessionDraft, sessionDraftKey } from "./session-draft";
 import { notifyError, notifySuccess, vibrateForAction } from "./feedback";
 import { rupiah, type Customer, type Me, type Product, type ProductUnit, type StockListResponse, type Tier } from "./lib";
@@ -20,20 +21,6 @@ interface CartLine {
   name: string;
   qty: string;
 }
-interface SaleResult {
-  invoiceNo: string;
-  total: string;
-  subtotal: string;
-  discount: string;
-  received: string;
-  change: string;
-  outstanding: string;
-  methodLabel: string;
-  customerName?: string;
-  printedAt: string;
-  lines: { name: string; unit: string; qty: string; unitPrice: string; total: string }[];
-}
-
 function priceAt(unit: ProductUnit, qty: string, tier: string): string | null {
   try {
     return pickPrice(unit.prices, qty || "1", tier);
@@ -242,23 +229,37 @@ function Login({ onLogin }: { onLogin: (me: Me) => void }) {
   }
 
   return (
-    <form className="login" onSubmit={submit}>
-      <h1>Kasir</h1>
-      <label>
-        Toko (slug)
-        <input value={slug} onChange={(e) => setSlug(e.target.value)} required />
-      </label>
-      <label>
-        Email
-        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-      </label>
-      <label>
-        Password
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-      </label>
-      {error && <p className="error">{error}</p>}
-      <button disabled={busy}>{busy ? "Masuk…" : "Masuk"}</button>
-    </form>
+    <div className="login-page">
+      <div className="login-layout">
+        <section className="login-panel" aria-labelledby="login-heading">
+          <div className="login-brand">
+            <span className="login-brand-mark" aria-hidden="true">M</span>
+            <span>Multi UOM</span>
+          </div>
+          <div className="login-panel-heading">
+            <h1 id="login-heading">Masuk</h1>
+            <p>Masuk ke akun toko Anda.</p>
+          </div>
+          <form className="login-form" onSubmit={submit}>
+            <label>
+              ID toko
+              <input autoComplete="organization" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="contoh: toko-sentosa" required />
+            </label>
+            <label>
+              Email
+              <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nama@toko.com" required />
+            </label>
+            <label>
+              Password
+              <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Masukkan password" required />
+            </label>
+            {error && <p className="login-error" role="alert">{error}</p>}
+            <button className="login-submit" disabled={busy}>{busy ? "Memproses…" : "Masuk"}<span aria-hidden="true">→</span></button>
+          </form>
+          <p className="login-help">Butuh akses? Hubungi pemilik toko.</p>
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -288,7 +289,7 @@ function Kasir({ active }: { active: boolean }) {
   const [method, setMethod] = useState("cash");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<SaleResult | null>(null);
+  const [result, setResult] = useState<SaleReceipt | null>(null);
   const saleId = useRef<string | null>(null);
   const errRef = useRef<HTMLDivElement | null>(null);
   const receiptRef = useRef<HTMLDivElement | null>(null);
@@ -523,6 +524,7 @@ function Kasir({ active }: { active: boolean }) {
   async function checkout() {
     if (!totals || !cart.length) return;
     vibrateForAction();
+    const receiptTab = openReceiptTab();
     setBusy(true);
     setError("");
     setResult(null);
@@ -541,7 +543,7 @@ function Kasir({ active }: { active: boolean }) {
         }),
       });
       const methodLabel = method === "cash" ? "Tunai" : method === "transfer" ? "Transfer" : method === "qris" ? "QRIS" : "Lain";
-      setResult({
+      const receipt: SaleReceipt = {
         ...res,
         subtotal: totals.subtotal,
         discount: totals.discount,
@@ -556,8 +558,21 @@ function Kasir({ active }: { active: boolean }) {
           unitPrice: priceAt(l.unit, l.qty, tier) ?? "0.00",
           total: lineAt(l.unit, l.qty, tier) ?? "0.00",
         })),
-      });
-      notifySuccess("Transaksi berhasil disimpan", `Nota ${res.invoiceNo}`);
+      };
+      let receiptOpened = false;
+      if (receiptTab && !receiptTab.closed) {
+        try {
+          showReceiptTab(receiptTab, receipt, receiptPaperWidth);
+          receiptOpened = true;
+        } catch {
+          receiptTab.close();
+        }
+      }
+      setResult(receiptOpened ? null : receipt);
+      notifySuccess(
+        "Transaksi berhasil disimpan",
+        receiptOpened ? `Nota ${res.invoiceNo}` : `Nota ${res.invoiceNo} · tab struk diblokir, preview ada di halaman kasir`,
+      );
       setCart([]);
       setUndoCart(null);
       setQ("");
@@ -569,6 +584,7 @@ function Kasir({ active }: { active: boolean }) {
       saleId.current = null;
       searchRef.current?.focus();
     } catch (err) {
+      receiptTab?.close();
       const message = (err as Error).message;
       setError(message);
       notifyError("Transaksi gagal", message);
@@ -740,32 +756,9 @@ function Kasir({ active }: { active: boolean }) {
                     })()}
                   </div>
                   <div className="qty-ctl">
-                    <button
-                      type="button"
-                      aria-label="Kurangi jumlah"
-                      disabled={(Number(l.qty) || 0) <= 1}
-                      onClick={() => {
-                        const cur = Number(l.qty) || 1;
-                        const next = Math.max(1, +(cur - 1).toFixed(4));
-                        setQty(i, String(next));
-                      }}
-                    >
-                      −
-                    </button>
-                    <input type="number" min="0.0001" step="0.0001" value={l.qty} onChange={(e) => setQty(i, e.target.value)} />
-                    <button
-                      type="button"
-                      aria-label="Tambah jumlah"
-                      onClick={() => {
-                        const cur = Number(l.qty) || 0;
-                        const next = +(cur + 1).toFixed(4);
-                        setQty(i, String(next));
-                      }}
-                    >
-                      +
-                    </button>
+                    <input type="number" min="0.0001" step="0.0001" aria-label={`Jumlah ${l.name}`} value={l.qty} onChange={(e) => setQty(i, e.target.value)} />
                   </div>
-                  <span>{lineAt(l.unit, l.qty, tier) ? rupiah(lineAt(l.unit, l.qty, tier)!) : "—"}</span>
+                  <span className="cartline-total">{lineAt(l.unit, l.qty, tier) ? rupiah(lineAt(l.unit, l.qty, tier)!) : "—"}</span>
                   <button type="button" onClick={() => remove(i)} title="Hapus item" aria-label={`Hapus ${l.name} dari keranjang`}>
                     ×
                   </button>
@@ -915,7 +908,7 @@ function Kasir({ active }: { active: boolean }) {
             </div>
           )}
 
-          <div className="paybar">
+          <div className={cart.length ? "paybar" : "paybar is-empty"}>
             <div className="totals">
               {totals && Number(totals.discount) > 0 && (
                 <>
